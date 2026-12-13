@@ -11,36 +11,44 @@ set -euo pipefail
 readonly DATA_DIR=/data/rd-usb
 readonly NGINX_CONF=/etc/nginx/nginx.conf
 # rd-usb listens on BACKEND_PORT on loopback only. nginx serves the plain endpoint for Home
-# Assistant Core (the discovery endpoint, no ingress path) on DISCOVERY_PORT, on loopback and the
-# add-on's internal address. Host networking shares the port space with the host, so both avoid
-# common ones. The Dockerfile's HEALTHCHECK uses DISCOVERY_PORT (nginx and rd-usb in one check).
+# Assistant Core (the discovery endpoint, no ingress path) on DISCOVERY_PORT, on loopback only.
+# Host networking shares the port space with the host, so both avoid common ones; they are fixed
+# because the HEALTHCHECK (a static file through DISCOVERY_PORT) needs a known port.
 readonly BACKEND_PORT=45011
 readonly DISCOVERY_PORT=45010
 # Must match the domain of the integration that consumes the discovery (and config.yaml).
 readonly DISCOVERY_SERVICE=ruideng_usb_meter
 
 # bashio logs Supervisor API responses at debug and trace, including the MQTT password, so every
-# service lookup happens before the configured log level takes effect.
+# service lookup happens before the configured log level takes effect. The broker settings go to
+# a root-only file read by rd_usb_mqtt.py, not into the environment every child inherits.
+readonly MQTT_SETTINGS=/run/rd-usb-mqtt.json
 export RD_USB_MQTT_ENABLED=false
+mqtt_where=""
 if bashio::config.true 'mqtt_enabled'; then
     if bashio::services.available 'mqtt'; then
         RD_USB_MQTT_ENABLED=true
-        RD_USB_MQTT_HOST="$(bashio::services 'mqtt' 'host')"
-        RD_USB_MQTT_PORT="$(bashio::services 'mqtt' 'port')"
-        RD_USB_MQTT_SSL="$(bashio::services 'mqtt' 'ssl')"
-        RD_USB_MQTT_USERNAME="$(bashio::services 'mqtt' 'username')"
-        RD_USB_MQTT_PASSWORD="$(bashio::services 'mqtt' 'password')"
-        RD_USB_MQTT_TOPIC_PREFIX="$(bashio::config 'mqtt_topic_prefix')"
-        RD_USB_MQTT_DISCOVERY_PREFIX="$(bashio::config 'mqtt_discovery_prefix')"
-        export RD_USB_MQTT_HOST RD_USB_MQTT_PORT RD_USB_MQTT_SSL RD_USB_MQTT_USERNAME \
-            RD_USB_MQTT_PASSWORD RD_USB_MQTT_TOPIC_PREFIX RD_USB_MQTT_DISCOVERY_PREFIX
+        mqtt_host="$(bashio::services 'mqtt' 'host')"
+        mqtt_port="$(bashio::services 'mqtt' 'port')"
+        mqtt_where="${mqtt_host}:${mqtt_port}"
+        (
+            umask 077
+            jq -n --arg host "${mqtt_host}" --arg port "${mqtt_port}" \
+                --arg ssl "$(bashio::services 'mqtt' 'ssl')" \
+                --arg username "$(bashio::services 'mqtt' 'username')" \
+                --arg password "$(bashio::services 'mqtt' 'password')" \
+                --arg topic_prefix "$(bashio::config 'mqtt_topic_prefix')" \
+                --arg discovery_prefix "$(bashio::config 'mqtt_discovery_prefix')" \
+                '$ARGS.named' > "${MQTT_SETTINGS}"
+        )
+        export RD_USB_MQTT_SETTINGS="${MQTT_SETTINGS}"
     fi
 fi
 
 bashio::log.level "$(bashio::config 'log_level')"
 
 if bashio::var.true "${RD_USB_MQTT_ENABLED}"; then
-    bashio::log.info "Publishing readings to MQTT at ${RD_USB_MQTT_HOST}:${RD_USB_MQTT_PORT}."
+    bashio::log.info "Publishing readings to MQTT at ${mqtt_where}."
 elif bashio::config.true 'mqtt_enabled'; then
     bashio::log.warning "MQTT is enabled but no MQTT broker is available; readings stay local."
 fi
@@ -83,23 +91,6 @@ proxy_buffering off;
 proxy_read_timeout 1h;
 EOF
 
-# The host's own addresses: Core connects from one of them (host network on both sides).
-host_addresses() {
-    # IPv4: local (/32 host LOCAL) routes; IPv6: every configured interface address.
-    awk '/32 host LOCAL/ { print ip } { ip = $2 }' /proc/net/fib_trie 2>/dev/null
-    if [[ -r /proc/net/if_inet6 ]]; then
-        awk '{ print $1 }' /proc/net/if_inet6 | sed -E 's/(....)/\1:/g; s/:$//'
-    fi
-}
-allow_local=""
-while read -r address; do
-    [[ -n "${address}" ]] && allow_local+="        allow ${address};"$'\n'
-done < <(host_addresses | sort -u)
-ingress_listen=""
-if [[ "${ingress_ip}" != 127.0.0.1 ]]; then
-    ingress_listen=$'\n'"        listen ${ingress_ip}:${DISCOVERY_PORT};"
-fi
-
 cat > "${NGINX_CONF}" <<EOF
 worker_processes 1;
 pid /tmp/nginx.pid;
@@ -121,16 +112,13 @@ http {
             include /etc/nginx/rd-usb-proxy.conf;
         }
     }
-    # Plain endpoint announced through Supervisor discovery (127.0.0.1, path "/"), for Home
-    # Assistant Core and nothing else on the LAN. Core and this add-on both use the host network,
-    # so Core's connections come from one of the host's own addresses (live: 192.168.2.4, the
-    # host's LAN address). Admitted: loopback, the host's own addresses (detected at start), and
-    # the Supervisor's network; every other LAN client is denied. "/" maps into rd-usb's prefix;
-    # links rd-usb renders already carry it (static files, Socket.IO) and pass through unchanged.
+    # Plain endpoint announced through Supervisor discovery (127.0.0.1, path "/") for Home
+    # Assistant Core, which shares the host network: loopback only, so neither the LAN nor other
+    # add-ons reach the unauthenticated UI through it. "/" maps into rd-usb's prefix; links rd-usb
+    # renders already carry it (static files, Socket.IO) and pass through unchanged.
     server {
-        listen 127.0.0.1:${DISCOVERY_PORT};${ingress_listen}
-${allow_local}        allow 127.0.0.0/8;
-        allow 172.30.32.0/23;
+        listen 127.0.0.1:${DISCOVERY_PORT};
+        allow 127.0.0.0/8;
         deny all;
         location ^~ ${ingress_entry}/ {
             proxy_pass http://127.0.0.1:${BACKEND_PORT};
@@ -184,37 +172,49 @@ if ! python /usr/lib/rd-usb/rd_usb_config.py "${config_args[@]}"; then
     bashio::log.warning "Could not update rd-usb's config.json; its own auto-connect setting applies."
 fi
 
+
 # rd-usb writes on-receive payload files into its working directory; keep them out of /data.
 cd /tmp
 
+rd_usb_version="$(cat /opt/rd-usb/version.txt 2>/dev/null || echo unknown)"
+rd_usb_version="${rd_usb_version#v}"
+
 # The trap is in place before any child starts, so a stop during start-up still stops them all
-# and releases the bindings.
+# and frees the meters.
 stopping=false
-nginx_pid=""
 rd_usb_pid=""
+fatal_pids=()
 helper_pids=()
+declare -A service_names=()
 shutdown() {
-    local pids=("${helper_pids[@]}")
-    [[ -n "${nginx_pid}" ]] && pids+=("${nginx_pid}")
-    [[ -n "${rd_usb_pid}" ]] && pids+=("${rd_usb_pid}")
+    # rd-usb runs the meter interface in a multiprocessing child that keeps the serial port open;
+    # rd-usb leads its own process group (setsid), so the whole group is signalled.
+    [[ -n "${rd_usb_pid}" ]] && kill -TERM -- "-${rd_usb_pid}" 2>/dev/null
+    local pids=("${helper_pids[@]}" "${fatal_pids[@]}")
     ((${#pids[@]} > 0)) && kill -TERM "${pids[@]}" 2>/dev/null
     return 0
 }
 trap 'stopping=true; shutdown' TERM INT
 
-bashio::log.info "Starting nginx on ${ingress_ip}:${ingress_port} for Ingress."
-nginx -g 'daemon off;' &
-nginx_pid=$!
+# Starts "$@" in the background as a service whose end stops the add-on.
+start_fatal() {
+    local name="$1"
+    shift
+    "$@" &
+    fatal_pids+=("$!")
+    service_names["$!"]="${name}"
+}
 
-# The bridge runs before rd-usb, so an auto-connect at rd-usb's start finds its port. It is a
-# helper: if it dies, rd-usb's port fails and the add-on keeps serving USB meters.
+bashio::log.info "Starting nginx on ${ingress_ip}:${ingress_port} for Ingress."
+start_fatal nginx nginx -g 'daemon off;'
+
+# The bridge runs before rd-usb, so an auto-connect at rd-usb's start finds its port.
 bridged_macs=()
 watchdog_meters=()
 port_macs=()
 if ((${#bridge_args[@]} > 0)); then
     rm -rf "${RFCOMM_DIR}"
-    python /usr/lib/rd-usb/rd_usb_rfcomm_bridge.py --link-dir "${RFCOMM_DIR}" "${bridge_args[@]}" &
-    helper_pids+=("$!")
+    start_fatal "RFCOMM bridge" python /usr/lib/rd-usb/rd_usb_rfcomm_bridge.py --link-dir "${RFCOMM_DIR}" "${bridge_args[@]}"
     for _ in {1..50}; do
         [[ -L "${RFCOMM_DIR}/rfcomm$((${#rfcomm_macs[@]} - 1))" ]] && break
         sleep 0.1
@@ -239,18 +239,30 @@ meters_json="$(jq -cn '$ARGS.positional' --args "${bridged_macs[@]}")"
 RD_USB_PORT_MACS="$(IFS=,; echo "${port_macs[*]}")"
 export RD_USB_PORT_MACS
 
-bashio::log.info "Starting rd-usb on 127.0.0.1:${BACKEND_PORT} with prefix ${ingress_entry}."
-python /opt/rd-usb/web.py "${BACKEND_PORT}" --listen 127.0.0.1 --daemon \
-    --data-dir "${DATA_DIR}" --prefix "${ingress_entry}" "${on_receive_args[@]}" &
-rd_usb_pid=$!
+# After a dropped link rd-usb gives up and stays disconnected; the watchdog asks it to connect
+# again, only while rd-usb's own auto-connect is on and only for the bridged meters. It starts
+# before rd-usb, so it notes where rd-usb's log ends before rd-usb's own auto-connect begins.
+if bashio::config.true 'autoconnect' && bashio::config.true 'reconnect_watchdog' \
+    && ((${#watchdog_meters[@]} > 0)); then
+    bashio::log.info "Starting the reconnect watchdog."
+    start_fatal "reconnect watchdog" python /usr/lib/rd-usb/rd_usb_watchdog.py \
+        --url "http://127.0.0.1:${BACKEND_PORT}${ingress_entry}/" \
+        --data-dir "${DATA_DIR}" --dev-dir "${RFCOMM_DIR}" "${watchdog_meters[@]}"
+    sleep 1
+fi
 
-# Helpers whose failure must not stop the add-on: the mDNS advertiser, the discovery sender and
-# the reconnect watchdog.
+bashio::log.info "Starting rd-usb ${rd_usb_version} on 127.0.0.1:${BACKEND_PORT} with prefix ${ingress_entry}."
+start_fatal rd-usb setsid python /opt/rd-usb/web.py "${BACKEND_PORT}" --listen 127.0.0.1 --daemon \
+    --data-dir "${DATA_DIR}" --prefix "${ingress_entry}" "${on_receive_args[@]}"
+rd_usb_pid="${fatal_pids[-1]}"
+
+# Best effort, outside the fatal set: neither changes what the add-on serves.
 if bashio::config.true 'mdns_advertise'; then
     if [[ -n "${direct_port:-}" ]]; then
         bashio::log.info "Advertising _rd-usb._tcp on port ${direct_port} over mDNS."
         python /usr/lib/rd-usb/rd_usb_mdns.py --port "${direct_port}" --path "${ingress_entry}" \
-            --ingress --version "${RD_USB_VERSION}" --meters "${meters}" --name "RD-USB on Home Assistant" &
+            --ingress --version "${rd_usb_version}" --meters "${meters}" \
+            --name "RD-USB on $(bashio::info.hostname 2>/dev/null || hostname)" &
         helper_pids+=("$!")
     else
         bashio::log.info "mDNS advertising is skipped: it needs direct_port, the only port reachable from the network."
@@ -259,20 +271,15 @@ fi
 
 readonly DISCOVERY_RESEND_SECONDS=600
 announce_discovery() {
-    # One blocking readiness check through curl's own retry, then the announcement, repeated
-    # periodically so a discovery lost by a Supervisor or Core restart comes back on its own.
-    if ! curl --silent --fail -o /dev/null --max-time 5 --retry 30 --retry-delay 1 \
-        --retry-connrefused "http://127.0.0.1:${BACKEND_PORT}${ingress_entry}/"; then
-        bashio::log.warning "rd-usb did not answer; Home Assistant discovery was not sent."
-        return
-    fi
+    # Repeated, so a discovery lost by a Supervisor or Core restart (or a slow rd-usb start)
+    # comes back on its own. 127.0.0.1: Core and this add-on share the host network.
     local config sent=false
-    # The plain endpoint below, not the ingress path: ingress admits only the Supervisor's proxy.
-    # 127.0.0.1: Core and this add-on share the host network, so loopback reaches nginx without
-    # depending on what the add-on's hostname resolves to (live, it led to the LAN address).
     config="$(bashio::var.json host 127.0.0.1 port "^${DISCOVERY_PORT}" path "/" meters "^${meters_json}")"
     while true; do
-        if bashio::discovery "${DISCOVERY_SERVICE}" "${config}" >/dev/null; then
+        if ! curl --silent --fail -o /dev/null --max-time 5 --retry 30 --retry-delay 2 \
+            --retry-connrefused "http://127.0.0.1:${DISCOVERY_PORT}/static/css/styles.css"; then
+            bashio::log.warning "rd-usb does not answer yet; Home Assistant discovery is retried later."
+        elif bashio::discovery "${DISCOVERY_SERVICE}" "${config}" >/dev/null; then
             [[ "${sent}" == false ]] && bashio::log.info "Sent Home Assistant discovery for ${DISCOVERY_SERVICE}."
             sent=true
         else
@@ -284,32 +291,24 @@ announce_discovery() {
 announce_discovery &
 helper_pids+=("$!")
 
-# After a dropped RFCOMM link rd-usb gives up and stays disconnected; the watchdog asks it to
-# connect again, only while rd-usb's own auto-connect is on and only for meters bound above.
-if bashio::config.true 'autoconnect' && bashio::config.true 'reconnect_watchdog' \
-    && ((${#watchdog_meters[@]} > 0)); then
-    bashio::log.info "Starting the reconnect watchdog."
-    python /usr/lib/rd-usb/rd_usb_watchdog.py --url "http://127.0.0.1:${BACKEND_PORT}${ingress_entry}/" \
-        --data-dir "${DATA_DIR}" --dev-dir "${RFCOMM_DIR}" "${watchdog_meters[@]}" &
-    helper_pids+=("$!")
-fi
-
-# nginx or rd-usb ending on its own is fatal: exit non-zero so the Supervisor watchdog restarts
-# the add-on.
+# nginx, rd-usb, the bridge or the watchdog ending on its own is fatal: exit non-zero so the
+# Supervisor watchdog restarts the add-on.
 set +e
 died=""
 status=0
 if [[ "${stopping}" != true ]]; then
-    wait -n -p died "${nginx_pid}" "${rd_usb_pid}"
+    wait -n -p died "${fatal_pids[@]}"
     status=$?
 fi
-# Stopping the bridge closes its RFCOMM sockets, which frees the meters for other consumers.
 shutdown
 wait
+# The multiprocessing child is not our child; give it a moment to close the port.
+for _ in {1..50}; do
+    [[ -z "${rd_usb_pid}" ]] || ! kill -0 -- "-${rd_usb_pid}" 2>/dev/null && break
+    sleep 0.1
+done
 set -e
 if [[ "${stopping}" == true ]]; then
     bashio::exit.ok
 fi
-service="nginx"
-[[ "${died}" == "${rd_usb_pid}" ]] && service="rd-usb"
-bashio::exit.nok "${service} stopped unexpectedly (exit status ${status})."
+bashio::exit.nok "${service_names[${died}]:-a service} stopped unexpectedly (exit status ${status})."
