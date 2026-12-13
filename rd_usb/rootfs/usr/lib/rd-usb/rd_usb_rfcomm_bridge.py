@@ -34,7 +34,6 @@ import signal
 import socket
 import sys
 import threading
-import time
 import tty
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -52,6 +51,8 @@ CONNECT_TIMEOUT = 15.0
 IDLE_POLL = 0.25
 # Pause after a failed connect before the port is offered again.
 RETRY_DELAY = 2.0
+# Total time the threads get to close their ports on a stop (Docker's default grace is 10 s).
+STOP_TIMEOUT = 5.0
 
 
 def rfcomm_socket() -> socket.socket:
@@ -82,24 +83,33 @@ class Bridge:
         """Open a fresh pty pair and point the link at its slave side."""
         master, slave = os.openpty()
         try:
-            tty.setraw(slave)
-            name = os.ttyname(slave)
-        finally:
-            # Closed right away: from now on the master reports POLLHUP until rd-usb opens it.
-            os.close(slave)
-        tmp = self.link.with_name(self.link.name + ".tmp")
-        tmp.unlink(missing_ok=True)
-        tmp.symlink_to(name)
-        tmp.replace(self.link)
+            try:
+                tty.setraw(slave)
+                name = os.ttyname(slave)
+            finally:
+                # Closed right away: from now on the master reports POLLHUP until rd-usb opens it.
+                os.close(slave)
+            tmp = self.link.with_name(self.link.name + ".tmp")
+            tmp.unlink(missing_ok=True)
+            tmp.symlink_to(name)
+            tmp.replace(self.link)
+        except BaseException:
+            os.close(master)
+            raise
         self.master = master
 
     def hang_up(self) -> None:
-        """Close the pty (rd-usb's next read on it fails) and offer a fresh one."""
+        """Close the pty (rd-usb's next read on it fails) and offer a fresh one.
+
+        The fresh pty is linked before the old one closes, so the link never dangles.
+        """
         self.release()
-        if self.master is not None:
-            os.close(self.master)
-            self.master = None
-        self.offer()
+        old, self.master = self.master, None
+        try:
+            self.offer()
+        finally:
+            if old is not None:
+                os.close(old)
 
     def release(self) -> None:
         """Close the RFCOMM link, which frees the meter."""
@@ -186,7 +196,11 @@ class Bridge:
                 self.step()
             except OSError as error:
                 logger.warning("Bridge for %s: %s; starting over.", self.mac, error)
-                self.hang_up()
+                try:
+                    self.hang_up()
+                except OSError as again:
+                    # No pty now; step() offers one again on the next pass.
+                    logger.warning("Bridge for %s could not offer a port: %s", self.mac, again)
                 self.stop.wait(RETRY_DELAY)
         self.close()
 
@@ -200,6 +214,7 @@ class Bridge:
 
 
 def parse_meter(value: str) -> tuple[int, str]:
+    """Parse ``N=MAC`` (shared with rd_usb_watchdog)."""
     index, _, mac = value.partition("=")
     parts = mac.split(":")
     if not index.isdigit() or len(parts) != 6 or not all(len(p) == 2 for p in parts):  # noqa: PLR2004 # AA:BB:CC:DD:EE:FF
@@ -219,28 +234,39 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--link-dir", type=Path, required=True, help="where rfcommN links are created")
     parser.add_argument("--meter", type=parse_meter, action="append", default=[], help="N=MAC")
     args = parser.parse_args(argv)
-    if not args.meter:
-        logger.info("No meters to bridge.")
-        return 0
-    args.link_dir.mkdir(parents=True, exist_ok=True)
     stop = threading.Event()
-    bridges = [Bridge(args.link_dir / f"rfcomm{index}", mac, stop=stop) for index, mac in args.meter]
-    for bridge in bridges:
-        bridge.offer()
-        logger.info("%s -> %s (channel %d), linked while rd-usb has it open.", bridge.link, bridge.mac, CHANNEL)
 
     def on_signal(_signum: int, _frame: object) -> None:
         stop.set()
 
+    # Before any port exists, so a stop during start-up still removes the links.
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
+    if not args.meter:
+        logger.info("No meters to bridge.")
+        return 0
+    macs = [mac for _, mac in args.meter]
+    if len(set(macs)) != len(macs):
+        logger.error("Each meter may be listed once: a meter accepts one RFCOMM link.")
+        return 2
+    args.link_dir.mkdir(parents=True, exist_ok=True)
+    bridges = [Bridge(args.link_dir / f"rfcomm{index}", mac, stop=stop) for index, mac in args.meter]
+    for bridge in bridges:
+        bridge.offer()
+        logger.info("%s -> %s (channel %d), linked while rd-usb has it open.", bridge.link, bridge.mac, CHANNEL)
     threads = [threading.Thread(target=bridge.run, name=bridge.link.name, daemon=True) for bridge in bridges]
     for thread in threads:
         thread.start()
-    while not stop.is_set():
-        time.sleep(0.5)
+    # A thread that ended without a stop died: exit non-zero so the launcher notices.
+    while not stop.wait(0.5):
+        if not all(thread.is_alive() for thread in threads):
+            logger.error("A bridge thread stopped unexpectedly.")
+            stop.set()
+            for thread in threads:
+                thread.join(timeout=STOP_TIMEOUT / len(threads))
+            return 1
     for thread in threads:
-        thread.join(timeout=5)
+        thread.join(timeout=STOP_TIMEOUT / len(threads))
     return 0
 
 
