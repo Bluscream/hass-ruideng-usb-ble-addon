@@ -8,13 +8,13 @@
   <MyMAC/>
   <Shell>bash</Shell>
   <Privileged>true</Privileged>
-  <Support>https://github.com/Bluscream/hass-ruideng-usb-ble-addon/issues</Support>
-  <Project>https://github.com/kolinger/rd-usb</Project>
+  <Support>https://github.com/Bluscream/hass-ruideng-usb-ble-addon</Support>
+  <Project>https://github.com/Bluscream/hass-ruideng-usb-ble-addon</Project>
   <Overview>IMPORTANT: this container REPLACES any existing rd-usb container on this server; stop and remove that one first and never run both (two bluetoothd instances on one adapter, a UM meter accepts only one RFCOMM link, and both default to port 5010). rd-usb: web interface and logger for RuiDeng/RDTech USB meters (UM24C/UM25C/UM34C over Bluetooth classic, TC66C over BLE or USB serial). Runs the upstream kolinger/rd-usb image with a launcher from this repository: Unraid ships no BlueZ, so the launcher starts its own D-Bus and bluetoothd inside the container (host network and privileged give it the hci adapter), then rd-usb, and advertises it over mDNS as _rd-usb._tcp so the Home Assistant ruideng_usb_meter integration finds it. Before the first start, copy start.sh, rd-usb-mdns.py, rd-usb-rfcomm-bind.sh, rd-usb-config.py and rd-usb-watchdog.py from a checkout of the repository into /mnt/user/appdata/rd-usb (rename an older start.sh there first; see the README). The image is pinned by digest to rd-usb 1.24.2; the README explains how to bump it. Web UI on the configured port (default 5010); it has no login.</Overview>
   <Category>Tools:Utilities HomeAutomation:</Category>
   <WebUI>http://[IP]:[PORT:5010]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/Bluscream/hass-ruideng-usb-ble-addon/main/unraid/my-rd-usb.xml</TemplateURL>
-  <Icon>https://raw.githubusercontent.com/Bluscream/hass-ruideng-usb-ble-addon/main/rd_usb/icon.png</Icon>
+  <Icon>https://raw.githubusercontent.com/Bluscream/hass-ruideng-usb-ble-addon/main/assets/brand/icon.png</Icon>
   <ExtraParams>--memory=512M --restart unless-stopped --entrypoint /bin/bash</ExtraParams>
   <PostArgs>/opt/rd-usb-launcher/start.sh</PostArgs>
   <CPUset/>

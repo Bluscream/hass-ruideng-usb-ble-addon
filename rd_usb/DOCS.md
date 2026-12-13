@@ -9,6 +9,11 @@ Ingress.
 | UM24C, UM25C, UM34C | Bluetooth classic (RFCOMM), or USB serial on models that have it |
 | TC66C | Bluetooth Low Energy, or USB serial (`TC66C-USB`) |
 
+**Companion integration:** [RuiDeng USB Meter for Home
+Assistant](https://github.com/Bluscream/hass-ruideng-usb-ble-integration) discovers this add-on,
+reads meters directly or through rd-usb, and hands a meter over between them.
+[Open it in HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=Bluscream&repository=hass-ruideng-usb-ble-integration&category=integration).
+
 ## Installation
 
 1. Add this repository under **Settings → Add-ons → Add-on store → ⋮ → Repositories**.
@@ -199,4 +204,6 @@ Temporary import files and rd-usb's error log are left out.
 - Add-on issues: <https://github.com/Bluscream/hass-ruideng-usb-ble-addon/issues>
 - rd-usb itself: <https://github.com/kolinger/rd-usb/issues>
 
-rd-usb is licensed under the GPL-3.0; so is this add-on.
+rd-usb is by kolinger and licensed under the GPL-3.0; the add-on pulls its image and contains
+none of its code. The add-on's own files are released into the public domain under the
+[Unlicense](https://github.com/Bluscream/hass-ruideng-usb-ble-addon/blob/main/UNLICENSE).
