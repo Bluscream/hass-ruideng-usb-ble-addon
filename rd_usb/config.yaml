@@ -30,6 +30,9 @@ usb: true
 
 services:
   - mqtt:want
+# Announces the rd-usb endpoint to the ruideng_usb_meter integration.
+discovery:
+  - ruideng_usb_meter
 
 map:
   # /config: where users put their own on_receive_command scripts.
@@ -45,6 +48,7 @@ options:
   mqtt_topic_prefix: rd_usb
   mqtt_discovery_prefix: homeassistant
   on_receive_interval: 10
+  mdns_advertise: true
 schema:
   log_level: list(trace|debug|info|notice|warning|error|fatal)
   mqtt_enabled: bool
@@ -52,4 +56,5 @@ schema:
   mqtt_discovery_prefix: match(^[A-Za-z0-9_\-/]+$)
   on_receive_interval: int(1,3600)
   on_receive_command: str?
+  mdns_advertise: bool
   direct_port: port?

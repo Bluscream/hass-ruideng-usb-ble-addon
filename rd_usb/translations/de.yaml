@@ -27,6 +27,12 @@ configuration:
     description: >-
       Optionaler Shell-Befehl, der mit dem Pfad einer JSON-Datei mit neuen Messwerten als letztem
       Argument ausgeführt wird, zum Beispiel /config/on-receive.sh. Läuft nach der MQTT-Aktualisierung.
+  mdns_advertise:
+    name: Per mDNS ankündigen
+    description: >-
+      Kündigt den Port für Direktzugriff im Netz als _rd-usb._tcp an, damit andere
+      Home-Assistant-Instanzen und Werkzeuge ihn finden. Wirkt nur, wenn ein Port für
+      Direktzugriff gesetzt ist.
   direct_port:
     name: Port für Direktzugriff
     description: >-

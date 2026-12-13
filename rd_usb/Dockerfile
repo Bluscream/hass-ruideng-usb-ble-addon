@@ -3,8 +3,14 @@
 # reusing it avoids recompiling PyBluez and pendulum ourselves on every architecture.
 FROM kolinger/rd-usb@sha256:e7b53b8501350524600486ea66011536014f2a5df1e7addc97af7979722ea881
 
+# rd-usb has no runtime version; this is what the digest above was built from (tag 1.24.2 plus
+# commit d4ee89e). It is advertised over mDNS, so update it together with the digest.
+ENV RD_USB_VERSION=1.24.2+d4ee89e
+
 ARG BASHIO_VERSION=0.20.0
 ARG PAHO_MQTT_VERSION=2.1.0
+ARG ZEROCONF_VERSION=0.154.1
+ARG DEBIAN_FRONTEND=noninteractive
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -16,7 +22,7 @@ RUN apt-get update \
     && curl -fsSL "https://github.com/hassio-addons/bashio/archive/v${BASHIO_VERSION}.tar.gz" \
         | tar -xzf - --strip-components=2 -C /usr/lib/bashio "bashio-${BASHIO_VERSION}/lib" \
     && ln -s /usr/lib/bashio/bashio /usr/bin/bashio \
-    && pip install --no-cache-dir "paho-mqtt==${PAHO_MQTT_VERSION}"
+    && pip install --no-cache-dir "paho-mqtt==${PAHO_MQTT_VERSION}" "zeroconf==${ZEROCONF_VERSION}"
 
 COPY rootfs /
 RUN chmod a+x /usr/bin/rd-usb-run /usr/bin/rd-usb-on-receive /usr/bin/rd-usb-mqtt

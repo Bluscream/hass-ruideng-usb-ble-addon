@@ -10,14 +10,19 @@ set -euo pipefail
 
 readonly DATA_DIR=/data/rd-usb
 readonly NGINX_CONF=/etc/nginx/nginx.conf
-# Loopback port rd-usb listens on; host networking shares it with the host, so avoid common ones.
+# rd-usb listens on this port on loopback; nginx serves the same port on the add-on's internal
+# address for Home Assistant Core (the discovery endpoint). Host networking shares the port space
+# with the host, so it avoids common ones.
 readonly BACKEND_PORT=45010
+# Must match the domain of the integration that consumes the discovery (and config.yaml).
+readonly DISCOVERY_SERVICE=ruideng_usb_meter
+readonly CORE_IP=172.30.32.1
 
 bashio::log.level "$(bashio::config 'log_level')"
 
-ingress_entry="$(bashio::addon.ingress_entry)"
-ingress_port="$(bashio::addon.ingress_port)"
-ingress_ip="$(bashio::addon.ip_address)"
+ingress_entry="$(bashio::app.ingress_entry)"
+ingress_port="$(bashio::app.ingress_port)"
+ingress_ip="$(bashio::app.ip_address)"
 if [[ -z "${ingress_entry}" || -z "${ingress_port}" || -z "${ingress_ip}" ]]; then
     bashio::exit.nok "Could not read the Ingress settings from the Supervisor."
 fi
@@ -69,6 +74,17 @@ http {
             proxy_pass http://127.0.0.1:${BACKEND_PORT}${ingress_entry}\$request_uri;
             include /etc/nginx/rd-usb-proxy.conf;
         }
+    }
+    # Endpoint announced through Supervisor discovery. Home Assistant Core runs in the host
+    # network, so its connections to this address come from the address itself.
+    server {
+        listen ${ingress_ip}:${BACKEND_PORT};
+        allow ${CORE_IP};
+        deny all;
+        location / {
+            proxy_pass http://127.0.0.1:${BACKEND_PORT};
+            include /etc/nginx/rd-usb-proxy.conf;
+        }
     }${direct_server}
 }
 EOF
@@ -117,10 +133,40 @@ bashio::log.info "Starting rd-usb on 127.0.0.1:${BACKEND_PORT} with prefix ${ing
 python /opt/rd-usb/web.py "${BACKEND_PORT}" --listen 127.0.0.1 --daemon \
     --data-dir "${DATA_DIR}" --prefix "${ingress_entry}" "${on_receive_args[@]}" &
 rd_usb_pid=$!
+pids=("${nginx_pid}" "${rd_usb_pid}")
+
+if bashio::config.true 'mdns_advertise'; then
+    if [[ -n "${direct_port:-}" ]]; then
+        bashio::log.info "Advertising _rd-usb._tcp on port ${direct_port} over mDNS."
+        python /usr/lib/rd-usb/rd_usb_mdns.py --port "${direct_port}" --path "${ingress_entry}" \
+            --ingress --version "${RD_USB_VERSION}" --name "RD-USB on Home Assistant" &
+        pids+=("$!")
+    else
+        bashio::log.info "mDNS advertising is skipped: it needs direct_port, the only port reachable from the network."
+    fi
+fi
+
+announce_discovery() {
+    # One blocking readiness check through curl's own retry, then a single announcement.
+    if ! curl -fsS -o /dev/null --max-time 5 --retry 30 --retry-delay 1 --retry-connrefused \
+        "http://127.0.0.1:${BACKEND_PORT}${ingress_entry}/"; then
+        bashio::log.warning "rd-usb did not answer; Home Assistant discovery was not sent."
+        return
+    fi
+    local config
+    config="$(bashio::var.json host "$(bashio::app.hostname)" port "^${BACKEND_PORT}" path "${ingress_entry}")"
+    if bashio::discovery "${DISCOVERY_SERVICE}" "${config}" >/dev/null; then
+        bashio::log.info "Sent Home Assistant discovery for ${DISCOVERY_SERVICE}."
+    else
+        bashio::log.warning "The Supervisor rejected the discovery for ${DISCOVERY_SERVICE}."
+    fi
+}
+announce_discovery &
+announce_pid=$!
 
 stopping=false
 shutdown() {
-    kill -TERM "${rd_usb_pid}" "${nginx_pid}" 2>/dev/null || true
+    kill -TERM "${pids[@]}" "${announce_pid}" 2>/dev/null || true
 }
 on_signal() {
     stopping=true
@@ -128,10 +174,10 @@ on_signal() {
 }
 trap on_signal TERM INT
 
-# Either process ending on its own is fatal: exit non-zero so the Supervisor watchdog restarts
-# the add-on.
+# Any service ending on its own is fatal: exit non-zero so the Supervisor watchdog restarts the
+# add-on.
 set +e
-wait -n "${rd_usb_pid}" "${nginx_pid}"
+wait -n "${pids[@]}"
 status=$?
 shutdown
 wait

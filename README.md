@@ -15,12 +15,25 @@ RuiDeng / RDTech UM24C, UM25C, UM34C (Bluetooth classic) and TC66C (BLE or USB) 
 rd-usb in the Home Assistant sidebar through Ingress, using the host's Bluetooth stack, with
 optional MQTT sensors. See [`rd_usb/DOCS.md`](rd_usb/DOCS.md).
 
+## Tools
+
+[`tools/rd-usb-mdns.py`](tools/rd-usb-mdns.py) advertises any rd-usb server as
+`_rd-usb._tcp.local.` (TXT `version`, `path`, `ingress`), for example next to a plain rd-usb
+Docker container, so the `ruideng_usb_meter` integration discovers it:
+
+```bash
+pip install zeroconf
+python tools/rd-usb-mdns.py --port 5010 --version 1.24.2+d4ee89e
+```
+
+It is the same file the add-on runs (a test keeps the two identical).
+
 ## Development
 
 ```bash
 yamllint .
 shellcheck rd_usb/rootfs/usr/bin/*
-ruff format --check . && ruff check . && mypy --strict rd_usb/rootfs/usr/lib/rd-usb tests && pytest
+ruff format --check . && ruff check . && mypy --strict rd_usb/rootfs/usr/lib/rd-usb tests tools && pytest
 docker build -t rd-usb-addon rd_usb
 ```
 

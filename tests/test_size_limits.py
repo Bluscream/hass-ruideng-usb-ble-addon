@@ -11,7 +11,7 @@ FUNCTION_LIMIT = 200
 
 
 def source_files() -> list[Path]:
-    python = [*ROOT.glob("rd_usb/rootfs/usr/lib/**/*.py"), *ROOT.glob("tests/*.py")]
+    python = [*ROOT.glob("rd_usb/rootfs/usr/lib/**/*.py"), *ROOT.glob("tests/*.py"), *ROOT.glob("tools/*.py")]
     scripts = list(ROOT.glob("rd_usb/rootfs/usr/bin/*"))
     return python + scripts
 

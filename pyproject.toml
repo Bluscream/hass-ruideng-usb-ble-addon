@@ -16,6 +16,9 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
+"tools/*" = [
+  "N999",  # a CLI script named like the command it provides, not an importable module
+]
 "tests/*" = [
   "S101",  # pytest asserts
   "PLR2004",  # literal expectations are the point of a test

@@ -48,7 +48,21 @@ it in while the add-on was running and it does not show up.
 | `mqtt_discovery_prefix` | `homeassistant` | Must match the MQTT integration's discovery prefix. |
 | `on_receive_interval` | `10` | Seconds between MQTT updates and on-receive command calls. |
 | `on_receive_command` | *(empty)* | Shell command run with the path of a JSON file of new readings as its last argument. |
+| `mdns_advertise` | `true` | Announce `direct_port` on the network as `_rd-usb._tcp`. Needs `direct_port`. |
 | `direct_port` | *(empty)* | Also serve the interface on this port on your network. **No login.** |
+
+### Discovery
+
+The add-on announces itself to the **RuiDeng USB meter** integration (`ruideng_usb_meter`) in
+two ways:
+
+- **Home Assistant discovery**, always: once rd-usb answers, the add-on sends the Supervisor
+  `{"host": "<add-on hostname>", "port": 45010, "path": "/api/hassio_ingress/<token>"}`. Home
+  Assistant then offers to set up the integration. That endpoint only accepts connections from
+  Home Assistant itself.
+- **mDNS** (`mdns_advertise`), when `direct_port` is set: service `_rd-usb._tcp.local.` on
+  `direct_port`, with TXT records `version` (rd-usb version), `path` (the Ingress path rd-usb
+  runs under) and `ingress=1`.
 
 ### MQTT sensors
 

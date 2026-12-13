@@ -30,10 +30,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install yamllint ruff mypy pytest paho-mqtt==2.1.0
+      - run: pip install yamllint ruff mypy pytest paho-mqtt==2.1.0 zeroconf==0.154.1
       - run: yamllint --strict .
       - run: shellcheck rd_usb/rootfs/usr/bin/*
       - run: ruff format --check .
       - run: ruff check .
-      - run: mypy --strict rd_usb/rootfs/usr/lib/rd-usb tests
+      - run: mypy --strict rd_usb/rootfs/usr/lib/rd-usb tests tools
       - run: pytest
