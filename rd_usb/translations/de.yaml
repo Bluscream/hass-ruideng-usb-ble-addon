@@ -34,6 +34,19 @@ configuration:
       Bluetooth-Adressen von UM24C/UM25C/UM34C-Messgeräten, gebunden an /dev/rfcomm0,
       /dev/rfcomm1, ... (bis zu vier). Der Bluetooth-Modus von rd-usb findet UM-Messgeräte nicht;
       wähle stattdessen "<Modell> Serial" und den Port /dev/rfcommN in der rd-usb-Einrichtung.
+  autoconnect:
+    name: Beim Start verbinden
+    description: >-
+      rd-usb verbindet sich gleich beim Start des Add-ons mit dem gespeicherten Messgerät.
+      Standardmäßig aus: Ein UM-Messgerät nimmt nur eine Verbindung an, die ein anderes rd-usb oder
+      der Direktmodus der Integration belegen könnte. Setzt bei jedem Start die rd-usb-Option
+      "Connect automatically".
+  serial_timeout:
+    name: Serielles Zeitlimit
+    description: >-
+      Sekunden, die rd-usb über seriell oder /dev/rfcommN auf einen Messwert wartet (rd-usb-Standard
+      10). 20 hilft bei schwachen Bluetooth-Verbindungen, wo ein UM34C-Messwert etwa 4 Sekunden
+      dauern kann.
   mdns_advertise:
     name: Per mDNS ankündigen
     description: >-

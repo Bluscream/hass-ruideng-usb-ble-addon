@@ -141,6 +141,19 @@ fi
 if ((${#rfcomm_macs[@]} > 0)) && ! /usr/bin/rd-usb-rfcomm-bind "${rfcomm_macs[@]}"; then
     bashio::log.warning "Some rfcomm_bind entries could not be bound; see above."
 fi
+# Published as "meters" (mDNS TXT and Supervisor discovery): which meters this server holds, so
+# the integration can hand a meter over instead of fighting for its single RFCOMM link.
+meters="$(IFS=,; echo "${rfcomm_macs[*]^^}")"
+
+# A UM meter accepts one RFCOMM link. Unless autoconnect is on, rd-usb waits for someone to press
+# Connect (or for the integration to send "open") instead of grabbing the meter at start.
+config_args=(--data-dir "${DATA_DIR}" --auto-connect "$(bashio::config 'autoconnect')")
+if bashio::config.has_value 'serial_timeout'; then
+    config_args+=(--serial-timeout "$(bashio::config 'serial_timeout')")
+fi
+if ! python /usr/lib/rd-usb/rd_usb_config.py "${config_args[@]}"; then
+    bashio::log.warning "Could not update rd-usb's config.json; its own auto-connect setting applies."
+fi
 
 # rd-usb writes on-receive payload files into its working directory; keep them out of /data.
 cd /tmp
@@ -160,7 +173,7 @@ if bashio::config.true 'mdns_advertise'; then
     if [[ -n "${direct_port:-}" ]]; then
         bashio::log.info "Advertising _rd-usb._tcp on port ${direct_port} over mDNS."
         python /usr/lib/rd-usb/rd_usb_mdns.py --port "${direct_port}" --path "${ingress_entry}" \
-            --ingress --version "${RD_USB_VERSION}" --name "RD-USB on Home Assistant" &
+            --ingress --version "${RD_USB_VERSION}" --meters "${meters}" --name "RD-USB on Home Assistant" &
         helper_pids+=("$!")
     else
         bashio::log.info "mDNS advertising is skipped: it needs direct_port, the only port reachable from the network."
@@ -177,7 +190,7 @@ announce_discovery() {
         return
     fi
     local config sent=false
-    config="$(bashio::var.json host "$(bashio::app.hostname)" port "^${BACKEND_PORT}" path "${ingress_entry}")"
+    config="$(bashio::var.json host "$(bashio::app.hostname)" port "^${BACKEND_PORT}" path "${ingress_entry}" meters "${meters}")"
     while true; do
         if bashio::discovery "${DISCOVERY_SERVICE}" "${config}" >/dev/null; then
             [[ "${sent}" == false ]] && bashio::log.info "Sent Home Assistant discovery for ${DISCOVERY_SERVICE}."
@@ -205,6 +218,11 @@ wait -n -p died "${nginx_pid}" "${rd_usb_pid}"
 status=$?
 shutdown
 wait
+# rd-usb has closed its ports now. Release the bindings, so none is left stuck in
+# "disconnecting [tty-attached]" for the next start or for another consumer of the meter.
+if ((${#rfcomm_macs[@]} > 0)); then
+    /usr/bin/rd-usb-rfcomm-bind --release "${rfcomm_macs[@]}"
+fi
 set -e
 if [[ "${stopping}" == true ]]; then
     bashio::exit.ok

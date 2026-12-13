@@ -14,4 +14,7 @@
   port.
 - `rfcomm_bind`: binds UM meters (which publish no SDP record) to `/dev/rfcommN` for rd-usb's
   "<model> Serial" mode; needs `NET_ADMIN`, the only extra capability.
+- Bindings are released and bound again on every start and released on stop; `meters` (bound
+  addresses) is published in discovery and mDNS so the integration can hand a meter over.
+- `autoconnect` (default off: rd-usb no longer grabs the meter at start) and `serial_timeout`.
 - No `usb` mapping; cold backups; Watchdog health check.

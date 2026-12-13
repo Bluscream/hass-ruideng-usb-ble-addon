@@ -55,10 +55,18 @@ class Advertisement:
     ingress: bool
     version: str
     addresses: tuple[str, ...]
+    meters: tuple[str, ...] = ()
 
     def properties(self) -> dict[str, str]:
         """TXT records, exactly as the integration reads them."""
-        return {"version": self.version, "path": self.path, "ingress": "1" if self.ingress else "0"}
+        return {
+            "version": self.version,
+            "path": self.path,
+            "ingress": "1" if self.ingress else "0",
+            # A UM meter takes one RFCOMM link; this tells the integration which meters this
+            # server holds, so it can hand a meter over instead of fighting for it.
+            "meters": ",".join(self.meters),
+        }
 
     def service_info(self) -> ServiceInfo:
         """Build the DNS-SD records for this advertisement."""
@@ -77,6 +85,12 @@ def normalize_path(path: str) -> str:
     """Use rd-usb's own --prefix normalization: leading slash, no trailing slash, "/" for none."""
     path = path if path.startswith("/") else f"/{path}"
     return path.rstrip("/") or "/"
+
+
+def parse_meters(value: str) -> tuple[str, ...]:
+    """Split comma- or space-separated Bluetooth addresses into unique uppercase MACs."""
+    macs = (mac.strip().upper() for mac in re.split(r"[,\s]+", value))
+    return tuple(dict.fromkeys(mac for mac in macs if re.fullmatch(r"[0-9A-F]{2}(:[0-9A-F]{2}){5}", mac)))
 
 
 def lan_addresses(adapters: list[tuple[str, str]]) -> tuple[str, ...]:
@@ -122,6 +136,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--version", required=True, help="rd-usb version for the TXT record")
     parser.add_argument("--ingress", action="store_true", help="the path is a Home Assistant Ingress entry")
     parser.add_argument("--name", default=f"rd-usb on {socket.gethostname()}", help="service instance name")
+    parser.add_argument(
+        "--meters",
+        default="",
+        help="Bluetooth addresses of the meters this server holds, comma or space separated (TXT meters)",
+    )
     parser.add_argument(
         "--address",
         action="append",
@@ -184,6 +203,7 @@ def advertise_until_stopped(args: argparse.Namespace, stop: threading.Event) -> 
             ingress=args.ingress,
             version=args.version,
             addresses=addresses,
+            meters=parse_meters(args.meters),
         )
         try:
             zeroconf, info = register(advertisement)

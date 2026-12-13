@@ -66,6 +66,16 @@ read -r -a rfcomm_macs <<< "${RD_RFCOMM_BIND:-}"
 if ((${#rfcomm_macs[@]} > 0)) && ! "${launcher_dir}/rd-usb-rfcomm-bind.sh" "${rfcomm_macs[@]}"; then
     log "Some RD_RFCOMM_BIND entries could not be bound; see above."
 fi
+# Published as TXT "meters": which meters this server holds, for the integration's handover.
+meters="$(IFS=,; echo "${rfcomm_macs[*]^^}")"
+
+# A UM meter accepts one RFCOMM link. RD_AUTOCONNECT=true/false sets rd-usb's "Connect
+# automatically" option before it starts; empty keeps whatever its setup page saved. Same for
+# RD_SERIAL_TIMEOUT (seconds rd-usb waits for a serial frame).
+if ! python "${launcher_dir}/rd-usb-config.py" --data-dir "${DATA_DIR}" \
+    --auto-connect "${RD_AUTOCONNECT:-}" --serial-timeout "${RD_SERIAL_TIMEOUT:-}"; then
+    log "Could not apply RD_AUTOCONNECT/RD_SERIAL_TIMEOUT; rd-usb's saved settings apply."
+fi
 
 args=("${port}" --listen "${RD_LISTEN:-0.0.0.0}" --daemon --data-dir "${DATA_DIR}")
 if [[ -n "${RD_ON_RECEIVE:-}" ]]; then
@@ -90,7 +100,7 @@ start_mdns() {
         fi
     fi
     exec env PYTHONPATH="${deps}" python "${launcher_dir}/rd-usb-mdns.py" --port "${port}" --path / \
-        --version "${RD_USB_VERSION:-1.24.2}" --name "${RD_MDNS_NAME:-rd-usb on $(hostname)}"
+        --version "${RD_USB_VERSION:-1.24.2}" --meters "${meters}" --name "${RD_MDNS_NAME:-rd-usb on $(hostname)}"
 }
 if [[ "${RD_MDNS:-true}" == true ]]; then
     # Best effort and outside the fatal wait set: mDNS failing must not stop rd-usb.
@@ -127,6 +137,11 @@ while true; do
 done
 shutdown
 wait
+# rd-usb has closed its ports now; release the bindings so none stays stuck in
+# "disconnecting [tty-attached]" for the next start or for another consumer of the meter.
+if ((${#rfcomm_macs[@]} > 0)); then
+    "${launcher_dir}/rd-usb-rfcomm-bind.sh" --release "${rfcomm_macs[@]}"
+fi
 if [[ "${stopping}" == true ]]; then
     exit 0
 fi

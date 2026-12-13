@@ -17,10 +17,10 @@ optional MQTT sensors. See [`rd_usb/DOCS.md`](rd_usb/DOCS.md).
 
 ## Without Home Assistant OS: Unraid and Docker Compose
 
-Both run the upstream `kolinger/rd-usb` image unchanged, with three files from this repository
+Both run the upstream `kolinger/rd-usb` image unchanged, with four files from this repository
 mounted read-only: [`unraid/start.sh`](unraid/start.sh),
 [`tools/rd-usb-mdns.py`](tools/rd-usb-mdns.py) and
-[`tools/rd-usb-rfcomm-bind.sh`](tools/rd-usb-rfcomm-bind.sh). Nothing has to be built or pushed to a registry.
+[`tools/rd-usb-rfcomm-bind.sh`](tools/rd-usb-rfcomm-bind.sh) and [`tools/rd-usb-config.py`](tools/rd-usb-config.py). Nothing has to be built or pushed to a registry.
 The launcher:
 
 - starts its own D-Bus system bus and `bluetoothd` (Unraid ships no BlueZ), which needs host
@@ -28,17 +28,28 @@ The launcher:
   hosts whose own BlueZ is mounted in through `/run/dbus`
 - binds the UM meters listed in `RD_RFCOMM_BIND` (space-separated addresses) to
   `/dev/rfcomm0`, `/dev/rfcomm1`, … on channel 1: UM meters publish no SDP record, so in
-  rd-usb pick **"<model> Serial"** with that port instead of the Bluetooth mode
+  rd-usb pick **"<model> Serial"** with that port instead of the Bluetooth mode. Every start
+  releases and binds again, and stopping releases the bindings, so a binding stuck in
+  "disconnecting [tty-attached]" never survives a restart. The launcher never opens the port
+- sets rd-usb's "Connect automatically" from `RD_AUTOCONNECT` (`true`/`false`, empty keeps the
+  setup page's choice) and `serial_timeout` from `RD_SERIAL_TIMEOUT` in its `config.json`
+  before it starts
 - names the service that died in its log; `dbus-daemon` and rd-usb ending stop the container,
   while a `bluetoothd` crash only logs a warning so USB meters keep working. With `/run/dbus`
   mounted from the host it never starts a private bus over it
 - starts rd-usb on `RD_PORT` (default 5010) and `RD_LISTEN` (default `0.0.0.0`), with `RD_ON_RECEIVE` / `RD_ON_RECEIVE_INTERVAL`
   passed to `--on-receive` / `--on-receive-interval`
-- with `RD_MDNS=true` (default) advertises `_rd-usb._tcp.local.` with TXT `version`, `path=/`
-  and `ingress=0`, so the `ruideng_usb_meter` integration discovers it. zeroconf is installed
+- with `RD_MDNS=true` (default) advertises `_rd-usb._tcp.local.` with TXT `version`, `path=/`,
+  `ingress=0` and `meters` (the `RD_RFCOMM_BIND` addresses, comma-separated, uppercase), so the `ruideng_usb_meter` integration discovers it. zeroconf is installed
   once into the data folder on first start (needs internet then).
 
 rd-usb has no login: anyone who reaches the port can use it.
+
+**One meter, one consumer.** A UM meter accepts exactly one Bluetooth (RFCOMM) connection. The
+NAS rd-usb, the Home Assistant add-on and the integration's direct mode must take turns; see
+[Sharing a meter](rd_usb/DOCS.md#sharing-a-meter-one-meter-one-consumer). On a weak link (around
+-80 dBm) one UM34C reading takes about 4 s, so set rd-usb's rate to 2 s or more and
+`RD_SERIAL_TIMEOUT=20` (the default here).
 
 > **Replace, never run alongside.** This container (Unraid or Compose) replaces any existing
 > rd-usb container on the host. Stop and remove the old one first: two `bluetoothd` instances
@@ -60,7 +71,8 @@ below are where the template expects them). Rename an older `start.sh` in that f
 ```bash
 # on the Unraid server, with the checkout in $repo
 cd /mnt/user/appdata/rd-usb
-cp "$repo/unraid/start.sh" "$repo/tools/rd-usb-mdns.py" "$repo/tools/rd-usb-rfcomm-bind.sh" .
+cp "$repo/unraid/start.sh" "$repo/tools/rd-usb-mdns.py" "$repo/tools/rd-usb-rfcomm-bind.sh" \
+   "$repo/tools/rd-usb-config.py" .
 chmod +x start.sh rd-usb-rfcomm-bind.sh
 cp "$repo/unraid/my-rd-usb.xml" /boot/config/plugins/dockerMan/templates-user/
 ```
@@ -70,7 +82,7 @@ Once the repository is public, the same files come straight from GitHub:
 ```bash
 base=https://raw.githubusercontent.com/Bluscream/hass-ruideng-usb-ble-addon/main
 curl -fsSLO "$base/unraid/start.sh" && curl -fsSLO "$base/tools/rd-usb-mdns.py" \
-  && curl -fsSLO "$base/tools/rd-usb-rfcomm-bind.sh" && chmod +x start.sh rd-usb-rfcomm-bind.sh
+  && curl -fsSLO "$base/tools/rd-usb-rfcomm-bind.sh" && curl -fsSLO "$base/tools/rd-usb-config.py" && chmod +x start.sh rd-usb-rfcomm-bind.sh
 curl -fsSL -o /boot/config/plugins/dockerMan/templates-user/my-rd-usb.xml \
   "$base/unraid/my-rd-usb.xml"
 ```

@@ -58,11 +58,29 @@ def test_binds_each_mac_in_order_on_channel_1(tmp_path: Path) -> None:
     assert (dev / "rfcomm1").exists()
 
 
-def test_existing_binding_to_the_same_meter_is_kept(tmp_path: Path) -> None:
+def test_existing_binding_is_released_and_bound_again(tmp_path: Path) -> None:
+    # Regression: a kept binding could be stuck in "disconnecting [tty-attached]" across restarts.
     _, first_calls, _ = run(tmp_path, "00:16:A6:00:1C:E3")
     _, calls, _ = run(tmp_path, "00:16:A6:00:1C:E3")
     second_run = calls[len(first_calls) :]
-    assert second_run == ["rfcomm show 0"]
+    assert second_run == ["rfcomm release 0", "rfcomm bind 0 00:16:A6:00:1C:E3 1", "rfcomm show 0"]
+
+
+def test_release_mode_releases_each_position(tmp_path: Path) -> None:
+    run(tmp_path, "00:16:A6:00:1C:E3", "AA:BB:CC:DD:EE:FF")
+    code, calls, _ = run(tmp_path, "--release", "00:16:A6:00:1C:E3", "AA:BB:CC:DD:EE:FF")
+    assert code == 0
+    assert "rfcomm release 0" in calls
+    assert "rfcomm release 1" in calls
+    assert not (tmp_path / "state/0").exists()
+    assert not (tmp_path / "state/1").exists()
+
+
+def test_script_never_opens_the_node() -> None:
+    # Opening /dev/rfcommN connects to the meter and would hold its only RFCOMM link.
+    text = SCRIPT.read_text(encoding="utf-8")
+    for opener in ("cat ", "exec ", '< "${device}', "stty", '> "${device}'):
+        assert opener not in text
 
 
 def test_failed_bind_is_detected_although_rfcomm_exits_zero(tmp_path: Path) -> None:

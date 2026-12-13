@@ -16,6 +16,7 @@ from rd_usb_mdns import (
     main,
     normalize_path,
     parse_args,
+    parse_meters,
     primary_address,
     resolve_addresses,
     retry_delays,
@@ -33,14 +34,14 @@ def test_standalone_tool_is_identical_to_the_add_on_copy() -> None:
 
 def test_txt_records_follow_the_contract() -> None:
     ad = Advertisement("RD-USB on NAS", 5010, "/", ingress=False, version="1.24.2", addresses=("192.168.2.11",))
-    assert ad.properties() == {"version": "1.24.2", "path": "/", "ingress": "0"}
+    assert ad.properties() == {"version": "1.24.2", "path": "/", "ingress": "0", "meters": ""}
     info = ad.service_info()
     assert info.type == SERVICE_TYPE == "_rd-usb._tcp.local."
     assert info.name == "RD-USB on NAS._rd-usb._tcp.local."
     assert info.server == "rd-usb-on-nas.local."
     assert info.port == 5010
     assert info.parsed_addresses() == ["192.168.2.11"]
-    assert info.properties == {b"version": b"1.24.2", b"path": b"/", b"ingress": b"0"}
+    assert info.properties == {b"version": b"1.24.2", b"path": b"/", b"ingress": b"0", b"meters": b""}
 
 
 def test_ingress_flag() -> None:
@@ -82,6 +83,13 @@ def test_retry_delays_double_up_to_the_cap() -> None:
     # Regression: the advertiser used to exit (and take the add-on down) when it found no address
     # at boot; it now keeps retrying with these waits.
     assert list(islice(retry_delays(2.0, 60.0), 7)) == [2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0]
+
+
+def test_meters_txt_is_comma_separated_uppercase() -> None:
+    meters = parse_meters("00:16:a6:00:1c:e3 AA:BB:CC:DD:EE:FF,bogus,00:16:A6:00:1C:E3")
+    assert meters == ("00:16:A6:00:1C:E3", "AA:BB:CC:DD:EE:FF")
+    ad = Advertisement("x", 1, "/", ingress=False, version="v", addresses=("10.0.0.2",), meters=meters)
+    assert ad.properties()["meters"] == "00:16:A6:00:1C:E3,AA:BB:CC:DD:EE:FF"
 
 
 def test_foreign_addresses_are_reported() -> None:

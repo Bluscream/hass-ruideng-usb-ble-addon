@@ -38,14 +38,44 @@ meter to a serial device instead:
 2. On rd-usb's Setup page choose **"<model> Serial"** (for example *UM34C Serial*) and the port
    `/dev/rfcomm0`, then connect.
 
-The connection opens when rd-usb opens the port; no pairing or PIN is needed. The binding stays
-in place when the add-on stops, so the port is ready at the next start.
+The connection opens only while rd-usb holds the port open; a bound port alone does not connect,
+and the add-on never opens it itself. No pairing or PIN is needed. Every start releases and binds
+again, and stopping the add-on releases the binding, so a binding stuck in *"disconnecting
+[tty-attached]"* (which makes every connect attempt time out) never survives a restart.
+
+On a weak link (around -80 dBm) one UM34C reading takes about 4 seconds over the serial port, so
+rd-usb's default 1-second rate times out. Set the rate on rd-usb's Setup page to **2 s or more**
+and the add-on's `serial_timeout` to **20**.
 
 Home Assistant's own Bluetooth integration uses the same adapters. Pair nothing by hand. If the TC66C BLE scan
 finds nothing while Home Assistant is scanning actively, try again, or dedicate a second adapter
 to Home Assistant and leave the other for the meter.
 
-A UM meter can only hold one Bluetooth connection at a time. Disconnect the phone app first.
+### Sharing a meter: one meter, one consumer
+
+A UM meter accepts exactly **one** Bluetooth (RFCOMM) connection. Whoever holds it (this add-on,
+an rd-usb container on another server such as a NAS, the integration's direct mode, or the
+phone app) locks everyone else out until it disconnects. Two of them retrying against each other
+only produce timeouts on both sides. So:
+
+- Leave `autoconnect` off (the default) unless this add-on is the meter's only consumer. rd-usb
+  then waits for **Connect** on its page, or for the integration to switch the meter to it,
+  instead of grabbing the meter at every start. Turning `autoconnect` on sets rd-usb's own
+  *Connect automatically* option on each start; off clears it.
+- The add-on publishes which meters it holds as `meters` (the `rfcomm_bind` addresses,
+  comma-separated, uppercase) in its Home Assistant discovery and mDNS record. The integration
+  uses this to find which rd-usb server a meter belongs to.
+
+Handing a meter over:
+
+- **To the integration's direct mode:** the integration tells rd-usb to disconnect (`close`)
+  before it connects itself. By hand: press **Disconnect** in rd-usb.
+- **Back to rd-usb (this add-on or the NAS):** the integration disconnects and sends rd-usb
+  `open`. By hand: stop the direct mode, then press **Connect** in rd-usb.
+- **Between two rd-usb servers** (add-on and NAS): press **Disconnect** on the one holding the
+  meter, wait until it shows *disconnected*, then **Connect** on the other. Keep *Connect
+  automatically* on for at most one of them; on the NAS template that is `RD_AUTOCONNECT`.
+- Close the phone app before any of these.
 
 ## USB
 
@@ -64,6 +94,8 @@ it in while the add-on was running and it does not show up.
 | `on_receive_interval` | `10` | Seconds between MQTT updates and on-receive command calls. |
 | `on_receive_command` | *(empty)* | Script path or bash command run with the path of a JSON file of new readings; see below. |
 | `rfcomm_bind` | *(empty)* | UM meter addresses bound to `/dev/rfcomm0`… for rd-usb's "<model> Serial" mode. Up to four. |
+| `autoconnect` | `false` | Let rd-usb connect to its stored meter at start. Off, so the add-on does not take a meter another consumer uses; see *Sharing a meter*. |
+| `serial_timeout` | *(empty)* | Seconds rd-usb waits for a reading over serial or `/dev/rfcommN` (rd-usb's default is 10). 20 for weak Bluetooth links. |
 | `mdns_advertise` | `true` | Announce `direct_port` on the network as `_rd-usb._tcp`. Needs `direct_port`. |
 | `direct_port` | *(empty)* | Also serve the interface on this port on your network. **No login.** |
 
@@ -73,13 +105,14 @@ The add-on announces itself to the **RuiDeng USB meter** integration (`ruideng_u
 two ways:
 
 - **Home Assistant discovery**, always: once rd-usb answers, the add-on sends the Supervisor
-  `{"host": "<add-on hostname>", "port": 45010, "path": "/api/hassio_ingress/<token>"}`. Home
+  `{"host": "<add-on hostname>", "port": 45010, "path": "/api/hassio_ingress/<token>",
+  "meters": "<MAC>,<MAC>"}` (`meters` is empty without `rfcomm_bind`). Home
   Assistant then offers to set up the integration. The add-on repeats it every 10 minutes, so it
   comes back after a Supervisor or Core restart. That endpoint only accepts connections from
   Home Assistant itself.
 - **mDNS** (`mdns_advertise`), when `direct_port` is set: service `_rd-usb._tcp.local.` on
   `direct_port`, with TXT records `version` (rd-usb version), `path` (the Ingress path rd-usb
-  runs under) and `ingress=1`.
+  runs under), `ingress=1` and `meters` (as in the discovery payload).
 
 ### MQTT sensors
 

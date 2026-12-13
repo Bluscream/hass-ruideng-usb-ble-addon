@@ -61,6 +61,8 @@ options:
   on_receive_interval: 10
   mdns_advertise: true
   rfcomm_bind: []
+  # A UM meter takes one RFCOMM link: by default rd-usb does not grab it at start.
+  autoconnect: false
 schema:
   log_level: list(trace|debug|info|notice|warning|error|fatal)
   mqtt_enabled: bool
@@ -71,4 +73,6 @@ schema:
   mdns_advertise: bool
   rfcomm_bind:
     - match(^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$)
+  autoconnect: bool
+  serial_timeout: int(1,120)?
   direct_port: port?

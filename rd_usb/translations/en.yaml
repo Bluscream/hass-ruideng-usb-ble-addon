@@ -31,6 +31,17 @@ configuration:
       Bluetooth addresses of UM24C/UM25C/UM34C meters, bound to /dev/rfcomm0, /dev/rfcomm1, ...
       (up to four). UM meters cannot be found by rd-usb's Bluetooth mode; choose "<model> Serial"
       and the /dev/rfcommN port in rd-usb's setup instead.
+  autoconnect:
+    name: Connect at start
+    description: >-
+      Let rd-usb connect to its stored meter as soon as the add-on starts. Off by default: a UM
+      meter accepts only one connection, so another rd-usb or the integration's direct mode could
+      be using it. Sets rd-usb's own "Connect automatically" setup option on every start.
+  serial_timeout:
+    name: Serial timeout
+    description: >-
+      Seconds rd-usb waits for a reading over serial or /dev/rfcommN (rd-usb's default is 10).
+      20 helps with weak Bluetooth links, where one UM34C reading can take about 4 seconds.
   mdns_advertise:
     name: Advertise over mDNS
     description: >-
