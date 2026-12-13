@@ -34,8 +34,10 @@ The launcher:
   "disconnecting [tty-attached]" never survives a restart. Only nodes bound to the configured
   address are released; one bound to another device is left alone. The launcher never opens the port
 - with `RD_RECONNECT=true` (default) and rd-usb's "Connect automatically" on, reconnects rd-usb
-  after the link to a bound meter drops (rebinding a closed `/dev/rfcommN` first), backing off
-  from 10 s to 5 min; it never acts with `RD_AUTOCONNECT=false`
+  after the link to a bound meter drops unintentionally (rebinding a closed `/dev/rfcommN`
+  first), backing off from 10 s to 5 min. A deliberate Disconnect or the integration's `close`
+  handover is never undone: the watchdog stays idle until rd-usb is connected again. It never acts
+  with `RD_AUTOCONNECT=false`
 - sets rd-usb's "Connect automatically" from `RD_AUTOCONNECT` (`true`/`false`, empty keeps the
   setup page's choice) and `serial_timeout` from `RD_SERIAL_TIMEOUT` in its `config.json`
   before it starts

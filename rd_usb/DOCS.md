@@ -63,10 +63,12 @@ only produce timeouts on both sides. So:
   instead of grabbing the meter at every start. Turning `autoconnect` on sets rd-usb's own
   *Connect automatically* option on each start; off clears it.
 - With `autoconnect` on, `reconnect_watchdog` (on by default) also reconnects rd-usb after the
-  Bluetooth link drops, which rd-usb does not do by itself: it rebinds `/dev/rfcommN` if the
-  binding is closed and asks rd-usb to connect, backing off from 10 seconds to 5 minutes. It
-  follows rd-usb's *Connect automatically* option at runtime, so turning that off on rd-usb's
-  setup page stops it; a **Disconnect** while it is on is undone at the next attempt.
+  Bluetooth link drops unintentionally, which rd-usb does not do by itself: it rebinds
+  `/dev/rfcommN` if the binding is closed and asks rd-usb to connect, backing off from 10 seconds
+  to 5 minutes. It never undoes a deliberate disconnect: **Disconnect** on rd-usb's page and the
+  integration's handover (`close`) leave a "Disconnecting" entry in rd-usb's log, a dropped link
+  does not, and after a deliberate disconnect the watchdog stays idle until rd-usb is connected
+  again by someone. It also follows rd-usb's *Connect automatically* option at runtime.
 - The add-on publishes which meters it holds as `meters` (the `rfcomm_bind` addresses,
   comma-separated, uppercase) in its Home Assistant discovery and mDNS record. The integration
   uses this to find which rd-usb server a meter belongs to.
@@ -100,7 +102,7 @@ it in while the add-on was running and it does not show up.
 | `on_receive_command` | *(empty)* | Script path or bash command run with the path of a JSON file of new readings; see below. |
 | `rfcomm_bind` | *(empty)* | UM meter addresses bound to `/dev/rfcomm0`… for rd-usb's "<model> Serial" mode. Up to four. |
 | `autoconnect` | `false` | Let rd-usb connect to its stored meter at start. Off, so the add-on does not take a meter another consumer uses; see *Sharing a meter*. |
-| `reconnect_watchdog` | `true` | Reconnect rd-usb after a dropped link to a bound meter. Only acts while `autoconnect` is on. |
+| `reconnect_watchdog` | `true` | Reconnect rd-usb after an unintended link drop to a bound meter; never after Disconnect or a handover. Only acts while `autoconnect` is on. |
 | `serial_timeout` | *(empty)* | Seconds rd-usb waits for a reading over serial or `/dev/rfcommN` (rd-usb's default is 10). 20 for weak Bluetooth links. |
 | `mdns_advertise` | `true` | Announce `direct_port` on the network as `_rd-usb._tcp`. Needs `direct_port`. |
 | `direct_port` | *(empty)* | Also serve the interface on this port on your network. **No login.** |

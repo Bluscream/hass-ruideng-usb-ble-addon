@@ -60,13 +60,41 @@ def test_parse_meter() -> None:
         parse_meter("x=AA:BB:CC:DD:EE:FF")
 
 
-def make_data_dir(tmp_path: Path, config: dict[str, Any], status: str) -> Path:
-    (tmp_path / "config.json").write_text(json.dumps(config), encoding="utf-8")
-    with closing(sqlite3.connect(tmp_path / "data.db")) as db:
-        db.execute("CREATE TABLE status (status TEXT)")
-        db.execute("INSERT INTO status VALUES (?)", (status,))
-        db.commit()
-    return tmp_path
+class FakeRdUsb:
+    """rd-usb's data dir: config.json plus the status and logs tables, written as rd-usb does."""
+
+    def __init__(self, path: Path, config: dict[str, Any] = CONFIG) -> None:  # noqa: D107 # see the class
+        self.path = path
+        (path / "config.json").write_text(json.dumps(config), encoding="utf-8")
+        with closing(sqlite3.connect(path / "data.db")) as db:
+            db.execute("CREATE TABLE status (status TEXT)")
+            db.execute("INSERT INTO status VALUES ('disconnected')")
+            db.execute("CREATE TABLE logs (id INTEGER PRIMARY KEY, message TEXT)")
+            db.commit()
+
+    def emit(self, status: str | None = None, *messages: str) -> None:
+        """Log messages like Daemon.log and set the status like Daemon.emit."""
+        with closing(sqlite3.connect(self.path / "data.db")) as db:
+            for message in messages:
+                db.execute("INSERT INTO logs (message) VALUES (?)", (f"2026-12-13 12:00:00 - {message}\n",))
+            if status is not None:
+                db.execute("UPDATE status SET status = ?", (status,))
+            db.commit()
+
+    def connect(self) -> None:
+        """Simulate a successful open: Connecting, Connected (rd-usb never stores the "connecting" status)."""
+        self.emit(None, "Connecting")
+        self.emit("connected", "Connected")
+
+    def drop(self) -> None:
+        """Simulate a lost link: the read loop fails: traceback, then only Disconnected."""
+        self.emit(None, "operation failed, retrying 1 of 10")
+        self.emit("disconnected", "Disconnected")
+
+    def close(self) -> None:
+        """on_close (Disconnect button or the integration's handover): Daemon.stop logs Disconnecting."""
+        self.emit("disconnecting", "Disconnecting")
+        self.emit("disconnected", "Disconnected")
 
 
 class Recorder:
@@ -80,58 +108,123 @@ class Recorder:
         monkeypatch.setattr(Watchdog, "rebind", lambda _self, index, mac: self.rebinds.append((index, mac)))
 
 
-def watchdog(data_dir: Path) -> Watchdog:
-    return Watchdog("http://127.0.0.1:1/", data_dir, {0: MAC}, "rd-usb-rfcomm-bind", Backoff(10, 300))
+def started(tmp_path: Path, config: dict[str, Any] = CONFIG) -> tuple[FakeRdUsb, Watchdog]:
+    """rd-usb with an older run in its log, then the watchdog's first round."""
+    rd = FakeRdUsb(tmp_path, config)
+    rd.connect()
+    rd.drop()  # an earlier run's drop must not arm a fresh watchdog
+    dog = Watchdog("http://127.0.0.1:1/", tmp_path, {0: MAC}, "rd-usb-rfcomm-bind", Backoff(10, 300))
+    assert dog.round() is None
+    return rd, dog
 
 
-def test_disconnected_with_closed_binding_rebinds_then_opens(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_error_drop_reconnects_and_backs_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rec = Recorder(monkeypatch, f"rfcomm0: {MAC} channel 1 closed")
-    dog = watchdog(make_data_dir(tmp_path, CONFIG, "disconnected"))
+    rd, dog = started(tmp_path)
+    rd.connect()
+    assert dog.round() is None
+    rd.drop()
     assert dog.round() == 10
     assert rec.rebinds == [(0, MAC)]
     assert rec.opens == [CONFIG]
-    assert dog.round() == 20  # backs off while it stays disconnected
+    rd.emit(None, "Connecting")  # rd-usb is retrying the open: leave it alone
+    assert dog.round() is None
+    rd.emit("disconnected", "Disconnected")  # the reconnect failed too: keep trying
+    assert dog.round() == 20
 
 
-def test_clean_binding_is_not_rebound(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_drop_between_two_rounds_still_arms(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rec = Recorder(monkeypatch, f"rfcomm0: {MAC} channel 1 clean")
-    watchdog(make_data_dir(tmp_path, CONFIG, "disconnected")).round()
+    rd, dog = started(tmp_path)
+    rd.connect()
+    rd.drop()
+    assert dog.round() == 10
     assert rec.rebinds == []
+    assert len(rec.opens) == 1
+
+
+@pytest.mark.parametrize("seen_connected", [True, False])
+def test_deliberate_close_never_reconnects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, seen_connected: bool
+) -> None:
+    # Covers the Disconnect button and the integration's "close" handover: both run on_close.
+    rec = Recorder(monkeypatch, f"rfcomm0: {MAC} channel 1 closed")
+    rd, dog = started(tmp_path)
+    rd.connect()
+    if seen_connected:
+        assert dog.round() is None
+    rd.close()
+    for _ in range(3):
+        assert dog.round() is None
+    assert rec.opens == []
+    assert rec.rebinds == []
+    assert not dog.armed
+
+
+def test_close_during_a_reconnect_attempt_disarms(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rec = Recorder(monkeypatch, "")
+    rd, dog = started(tmp_path)
+    rd.connect()
+    rd.drop()
+    assert dog.round() == 10
+    # Exactly what rd-usb 1.24.2 logs for Disconnect while it retries a connect (verified live):
+    # Daemon.retry returns None once stopped, so a bogus "Connected" follows "Disconnecting".
+    rd.emit(None, "Connecting", "operation failed, retrying indefinitely", "Disconnecting")
+    rd.emit("connected", "Connected")
+    assert dog.round() is None
+    rd.emit("disconnected", "Disconnected")
+    for _ in range(3):
+        assert dog.round() is None
+    assert len(rec.opens) == 1
+    assert not dog.armed
+
+
+def test_new_connection_after_a_close_rearms(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rec = Recorder(monkeypatch, "")
+    rd, dog = started(tmp_path)
+    rd.connect()
+    rd.close()
+    assert dog.round() is None
+    rd.connect()  # someone pressed Connect again
+    assert dog.round() is None
+    assert dog.backoff.current == 0
+    rd.drop()
+    assert dog.round() == 10
     assert len(rec.opens) == 1
 
 
 def test_auto_connect_off_never_acts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rec = Recorder(monkeypatch, "")
-    config = {**CONFIG, "setup": {"auto_connect": "no"}}
-    assert watchdog(make_data_dir(tmp_path, config, "disconnected")).round() is None
+    rd, dog = started(tmp_path, {**CONFIG, "setup": {"auto_connect": "no"}})
+    rd.connect()
+    rd.drop()
+    assert dog.round() is None
     assert rec.opens == []
     assert rec.rebinds == []
 
 
 def test_meter_of_another_instance_is_left_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rec = Recorder(monkeypatch, "")
-    config = {**CONFIG, "port": "/dev/rfcomm3"}
-    assert watchdog(make_data_dir(tmp_path, config, "disconnected")).round() is None
+    rd, dog = started(tmp_path, {**CONFIG, "port": "/dev/rfcomm3"})
+    rd.connect()
+    rd.drop()
+    assert dog.round() is None
     assert rec.opens == []
 
 
 @pytest.mark.parametrize("status", ["connected", "connecting", "disconnecting"])
 def test_busy_or_connected_is_left_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str) -> None:
     rec = Recorder(monkeypatch, f"rfcomm0: {MAC} channel 1 closed")
-    assert watchdog(make_data_dir(tmp_path, CONFIG, status)).round() is None
+    rd, dog = started(tmp_path)
+    rd.connect()
+    rd.emit(status)
+    assert dog.round() is None
     assert rec.opens == []
     assert rec.rebinds == []
 
 
-def test_connected_resets_the_backoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    Recorder(monkeypatch, "")
-    dog = watchdog(make_data_dir(tmp_path, CONFIG, "disconnected"))
-    dog.round()
-    dog.round()
-    (tmp_path / "c").mkdir()
-    dog.data_dir = make_data_dir(tmp_path / "c", CONFIG, "connected")
-    dog.round()
-    assert dog.backoff.current == 0
+def test_history_without_a_database(tmp_path: Path) -> None:
+    assert rd_usb_watchdog.read_history(tmp_path) == rd_usb_watchdog.History()
 
 
 class FakeSocketIO(BaseHTTPRequestHandler):

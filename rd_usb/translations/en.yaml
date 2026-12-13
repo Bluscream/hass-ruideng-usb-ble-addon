@@ -42,7 +42,8 @@ configuration:
     description: >-
       While "Connect at start" is on, reconnect rd-usb when the Bluetooth link to a bound meter
       drops (rebinding /dev/rfcommN if needed), retrying every 10 seconds up to every 5 minutes.
-      Does nothing while "Connect at start" is off.
+      Never reconnects after Disconnect or a handover to the integration, and does nothing while
+      "Connect at start" is off.
   serial_timeout:
     name: Serial timeout
     description: >-

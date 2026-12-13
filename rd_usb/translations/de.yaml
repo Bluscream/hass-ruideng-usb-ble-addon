@@ -46,7 +46,8 @@ configuration:
     description: >-
       Solange "Beim Start verbinden" an ist, verbindet rd-usb neu, wenn die Bluetooth-Verbindung
       zu einem gebundenen Messgerät abbricht (bindet /dev/rfcommN bei Bedarf neu), mit Wartezeiten
-      von 10 Sekunden bis 5 Minuten. Ohne "Beim Start verbinden" passiert nichts.
+      von 10 Sekunden bis 5 Minuten. Nach "Disconnect" oder einer Übergabe an die Integration
+      wird nie neu verbunden; ohne "Beim Start verbinden" passiert nichts.
   serial_timeout:
     name: Serielles Zeitlimit
     description: >-

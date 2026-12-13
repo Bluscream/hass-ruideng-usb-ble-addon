@@ -12,7 +12,17 @@ It acts only when all of these hold, checked on every round:
 - rd-usb's own "Connect automatically" (``setup.auto_connect`` in config.json) is ``yes``, so a
   deployment that leaves the meter to another consumer is never fought;
 - the stored port is a ``/dev/rfcommN`` this instance bound (``--meter N=MAC``);
-- rd-usb's status (its sqlite ``status`` table) is ``disconnected``.
+- rd-usb's status (its sqlite ``status`` table) is ``disconnected``;
+- the watchdog is armed: it has seen rd-usb connect while it was running, and the connection then
+  ended without a deliberate close.
+
+rd-usb tells the two endings apart in its log (the sqlite ``logs`` table): a deliberate close
+(its Disconnect button, or the Socket.IO ``close`` the integration sends for a handover) goes
+through ``Daemon.stop``, which logs ``Disconnecting`` before ``Disconnected``. A dropped link ends
+the read loop with an exception and logs only ``Disconnected``. So after rd-usb's latest
+``Connected`` entry, a ``Disconnecting`` entry means "closed on purpose": the watchdog disarms and
+stays idle until rd-usb connects again, by anyone. Connections from before the watchdog started do
+not arm it.
 
 A binding that is not ``clean`` (``closed``, stuck in ``disconnecting``) or missing is bound again
 first, through ``rd-usb-rfcomm-bind --rebind``, which never touches a node bound to another
@@ -114,6 +124,60 @@ def read_status(data_dir: Path) -> str | None:
     return str(row[0]) if row else None
 
 
+@dataclass(frozen=True)
+class History:
+    """rd-usb's latest connection attempt (session), read from its log.
+
+    ``connected_id``: log id of a genuine ``Connected`` in it. ``closed_on_purpose``: Daemon.stop
+    ran during or after it. ``in_progress``: it has not logged ``Disconnected`` yet (rd-usb is still
+    connecting or retrying; its status table says ``disconnected`` meanwhile).
+    """
+
+    connected_id: int | None = None
+    closed_on_purpose: bool = False
+    in_progress: bool = False
+
+
+# rd-usb's Daemon.log writes "YYYY-MM-DD HH:mm:ss - <message>\n"; these mark a session.
+EVENTS = ("Connecting", "Connected", "Disconnecting", "Disconnected")
+_SESSION_QUERY = (
+    "SELECT id, message FROM logs WHERE id >= "
+    "(SELECT MAX(id) FROM logs WHERE message LIKE '% - Connecting' || char(10)) ORDER BY id"
+)
+
+
+def parse_session(rows: list[tuple[int, str]]) -> History:
+    """Summarise the log rows of one session, starting at its ``Connecting`` entry."""
+    connected_id: int | None = None
+    closed = done = False
+    for row_id, message in rows:
+        event = message.rstrip("\n").rpartition(" - ")[2]
+        if event not in EVENTS:
+            continue
+        if event == "Disconnecting":
+            closed = True
+        elif event == "Disconnected":
+            done = True
+        # A close during connect retries makes rd-usb log "Connected" after "Disconnecting"
+        # (Daemon.retry returns None once stopped); that one is not a connection.
+        elif event == "Connected" and not closed and connected_id is None:
+            connected_id = row_id
+    return History(connected_id, closed, bool(rows) and not done)
+
+
+def read_history(data_dir: Path) -> History:
+    """Read the latest session from rd-usb's sqlite log."""
+    path = data_dir / "data.db"
+    if not path.exists():
+        return History()
+    try:
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=5)) as db:
+            rows = [(int(row[0]), str(row[1])) for row in db.execute(_SESSION_QUERY)]
+    except sqlite3.Error:
+        return History()
+    return parse_session(rows)
+
+
 def rfcomm_show(index: int) -> str:
     try:
         result = subprocess.run(  # noqa: S603 # fixed command, integer argument
@@ -169,6 +233,9 @@ class Watchdog:
     bind_command: str
     backoff: Backoff
     dev_dir: str = "/dev"
+    armed: bool = False
+    primed: bool = False
+    seen_connected: int | None = None
 
     def snapshot(self) -> tuple[Snapshot, int | None]:
         """Read config.json, rd-usb's status and the held binding."""
@@ -177,15 +244,32 @@ class Watchdog:
         binding = rfcomm_show(index) if index is not None else ""
         return Snapshot(config, read_status(self.data_dir), binding), index
 
+    def track(self, status: str | None) -> History:
+        """Arm on a connection made while the watchdog runs; disarm on a deliberate close."""
+        history = read_history(self.data_dir)
+        if not self.primed:
+            # Connections logged before the watchdog started (an earlier run) never arm it.
+            self.primed = True
+            self.seen_connected = history.connected_id
+        elif history.connected_id is not None and history.connected_id != self.seen_connected:
+            self.seen_connected = history.connected_id
+            self.armed = True
+        if status == "connected" and history.connected_id is not None:
+            self.backoff.reset()
+        if history.closed_on_purpose and self.armed:
+            logger.info("rd-usb was disconnected on purpose; not reconnecting until it connects again.")
+            self.armed = False
+            self.backoff.reset()
+        return history
+
     def round(self) -> float | None:
         """Run one check; return the backoff delay after an attempt, None when nothing was done."""
         snap, index = self.snapshot()
+        history = self.track(snap.status)
         if index is None or not auto_connect_on(snap.config):
             self.backoff.reset()
             return None
-        if snap.status != "disconnected":
-            if snap.status == "connected":
-                self.backoff.reset()
+        if snap.status != "disconnected" or not self.armed or history.closed_on_purpose or history.in_progress:
             return None
         mac = self.meters[index]
         if not binding_ok(snap.binding, mac):
