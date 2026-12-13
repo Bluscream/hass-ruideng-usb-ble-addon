@@ -16,9 +16,6 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tools/*" = [
-  "N999",  # a CLI script named like the command it provides, not an importable module
-]
 "tests/*" = [
   "S101",  # pytest asserts
   "PLR2004",  # literal expectations are the point of a test
@@ -32,6 +29,11 @@ warn_unused_ignores = true
 warn_redundant_casts = true
 show_error_codes = true
 mypy_path = "rd_usb/rootfs/usr/lib/rd-usb"
+
+[[tool.mypy.overrides]]
+# Only installed inside scripts/brand.sh's container.
+module = ["cairosvg"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

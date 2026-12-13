@@ -10,7 +10,7 @@ Contract shared with the ruideng_usb_meter integration:
 
 Standalone use (needs ``pip install zeroconf``), for example next to the rd-usb Docker image::
 
-    rd-usb-mdns.py --port 5010 --version 1.24.2
+    rd_usb_mdns.py --port 5010 --version 1.24.2
 
 Runs until SIGTERM or SIGINT, then withdraws the advertisement.
 """
@@ -223,8 +223,10 @@ def advertise_until_stopped(args: argparse.Namespace, stop: threading.Event) -> 
             while not stop.wait(ADDRESS_CHECK_SECONDS) and resolve_addresses(args.address) == addresses:
                 pass
         finally:
-            zeroconf.unregister_service(info)
-            zeroconf.close()
+            try:
+                zeroconf.unregister_service(info)
+            finally:
+                zeroconf.close()
         if not stop.is_set():
             logger.info("The host's address changed; advertising again.")
 

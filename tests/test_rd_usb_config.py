@@ -4,26 +4,22 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from rd_usb_config import apply, main, missing_for_connect, parse_bool, parse_timeout, save
 
-ROOT = Path(__file__).resolve().parent.parent
+if TYPE_CHECKING:
+    from pathlib import Path
+
 NAS_CONFIG: dict[str, Any] = {
     "version": "UM34C-Serial",
-    "port": "/dev/rfcomm0",
+    "port": "/run/rd-usb/rfcomm0",
     "name": "My measurement",
     "rate": 2.0,
     "setup": {"theme": "midnight", "auto_connect": "yes", "timeout": "60"},
 }
-
-
-def test_standalone_copy_is_identical() -> None:
-    lib = ROOT / "rd_usb/rootfs/usr/lib/rd-usb/rd_usb_config.py"
-    assert (ROOT / "tools/rd-usb-config.py").read_bytes() == lib.read_bytes()
 
 
 def test_auto_connect_off_keeps_every_other_setting() -> None:
@@ -85,9 +81,25 @@ def test_parse_bool(value: str, *, expected: bool | None) -> None:
 def test_parse_rejects_nonsense() -> None:
     with pytest.raises(argparse.ArgumentTypeError):
         parse_bool("maybe")
-    with pytest.raises(argparse.ArgumentTypeError):
-        parse_timeout("0")
     assert parse_timeout("keep") is None
+    assert parse_timeout("20") == 20
+
+
+@pytest.mark.parametrize("value", ["0", "twenty", "-3"])
+def test_bad_serial_timeout_does_not_block_auto_connect(tmp_path: Path, value: str) -> None:
+    (tmp_path / "config.json").write_text(json.dumps({**NAS_CONFIG, "setup": {}}), encoding="utf-8")
+    assert main(["--data-dir", str(tmp_path), "--auto-connect", "true", "--serial-timeout", value]) == 0
+    written = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert written["setup"]["auto_connect"] == "yes"
+    assert "serial_timeout" not in written
+
+
+def test_save_keeps_the_file_mode(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    path.write_text("{}", encoding="utf-8")
+    path.chmod(0o644)
+    save(path, {"a": 1})
+    assert path.stat().st_mode & 0o777 == 0o644
 
 
 def test_main_writes_config_json(tmp_path: Path) -> None:
@@ -96,7 +108,7 @@ def test_main_writes_config_json(tmp_path: Path) -> None:
     written = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
     assert written["setup"]["auto_connect"] == "no"
     assert written["serial_timeout"] == 20
-    assert written["port"] == "/dev/rfcomm0"
+    assert written["port"] == "/run/rd-usb/rfcomm0"
 
 
 def test_main_keeps_a_broken_file_untouched(tmp_path: Path) -> None:

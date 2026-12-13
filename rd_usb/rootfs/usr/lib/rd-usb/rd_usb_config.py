@@ -8,7 +8,7 @@ start blocks every other consumer; this lets the deployment decide instead.
 
 Only the named keys change; everything else in config.json stays as rd-usb wrote it::
 
-    rd-usb-config.py --data-dir /opt/rd-usb/data --auto-connect no --serial-timeout 20
+    rd_usb_config.py --data-dir /opt/rd-usb/data --auto-connect no --serial-timeout 20
 """
 
 from __future__ import annotations
@@ -81,9 +81,15 @@ def load(path: Path) -> dict[str, Any]:
 def save(path: Path, config: dict[str, Any]) -> None:
     """Write atomically, in rd-usb's own layout (indent=True), so a crash never truncates it."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        mode = path.stat().st_mode & 0o777
+    except FileNotFoundError:
+        mode = 0o644
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as tmp:
         try:
             json.dump(config, tmp, indent=True)
+            # NamedTemporaryFile creates 0600; keep the mode rd-usb's file had.
+            Path(tmp.name).chmod(mode)
         except BaseException:
             tmp.close()
             Path(tmp.name).unlink(missing_ok=True)
@@ -105,13 +111,20 @@ def parse_bool(value: str) -> bool | None:
 
 
 def parse_timeout(value: str) -> int | None:
-    """Map a positive number of seconds to int, and "" or "keep" to None."""
+    """Map a positive number of seconds to int, and "" or "keep" to None.
+
+    Anything else is ignored with a warning, so a typo in the timeout never also blocks the
+    auto-connect setting applied in the same call.
+    """
     if value.strip().lower() in {"", "keep"}:
         return None
-    seconds = int(value)
+    try:
+        seconds = int(value)
+    except ValueError:
+        seconds = 0
     if seconds < 1:
-        msg = f"serial timeout must be at least 1 second, got {seconds}"
-        raise argparse.ArgumentTypeError(msg)
+        logger.warning("Ignoring serial timeout %r: expected a whole number of seconds, at least 1.", value)
+        return None
     return seconds
 
 

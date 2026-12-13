@@ -1,10 +1,9 @@
-"""Tests for the _rd-usb._tcp mDNS advertiser and its standalone copy."""
+"""Tests for the _rd-usb._tcp mDNS advertiser."""
 
 from __future__ import annotations
 
 import ipaddress
 from itertools import islice
-from pathlib import Path
 
 import pytest
 
@@ -21,15 +20,6 @@ from rd_usb_mdns import (
     resolve_addresses,
     retry_delays,
 )
-
-ROOT = Path(__file__).resolve().parent.parent
-
-
-def test_standalone_tool_is_identical_to_the_add_on_copy() -> None:
-    # The Docker build context is rd_usb/, so tools/ keeps a copy; this keeps the two in step.
-    addon = ROOT / "rd_usb/rootfs/usr/lib/rd-usb/rd_usb_mdns.py"
-    tool = ROOT / "tools/rd-usb-mdns.py"
-    assert tool.read_bytes() == addon.read_bytes()
 
 
 def test_txt_records_follow_the_contract() -> None:

@@ -5,9 +5,9 @@ name: rd-usb
 
 services:
   rd-usb:
-    # Upstream image; the launcher and advertiser come from this repository as read-only mounts,
-    # so nothing has to be built or pushed. Pinned by digest (rd-usb 1.24.2), the same as the
-    # add-on's Dockerfile; see the README for how to bump it.
+    # Upstream image; the launcher and helpers come from this repository as read-only mounts (the
+    # helpers are the add-on's own files), so nothing has to be built or pushed. Pinned by digest
+    # (rd-usb 1.24.2), the same as the add-on's Dockerfile; see the README for how to bump it.
     # This stack REPLACES any other rd-usb container on the host; never run both (two bluetoothd
     # on one adapter, one RFCOMM link per UM meter, same default port).
     image: kolinger/rd-usb@sha256:e7b53b8501350524600486ea66011536014f2a5df1e7addc97af7979722ea881
@@ -27,7 +27,8 @@ services:
       RD_MDNS: ${RD_MDNS:-true}
       RD_MDNS_NAME: ${RD_MDNS_NAME:-}
       RD_BLUETOOTH: ${RD_BLUETOOTH:-true}
-      # UM meters: space-separated MACs bound to /dev/rfcomm0.. for rd-usb's "<model> Serial" mode.
+      # UM meters: space-separated MACs, served as /run/rd-usb/rfcomm0.. for rd-usb's
+      # "<model> Serial" mode.
       RD_RFCOMM_BIND: ${RD_RFCOMM_BIND:-}
       # true/false sets rd-usb's "Connect automatically"; empty keeps its setup page's choice.
       RD_AUTOCONNECT: ${RD_AUTOCONNECT:-true}
@@ -36,22 +37,29 @@ services:
       RD_RECONNECT: ${RD_RECONNECT:-true}
       RD_ON_RECEIVE: ${RD_ON_RECEIVE:-}
       RD_ON_RECEIVE_INTERVAL: ${RD_ON_RECEIVE_INTERVAL:-60}
-      RD_USB_VERSION: ${RD_USB_VERSION:-1.24.2}
-      TZ: ${TZ:-Europe/Berlin}
+      TZ: ${TZ:-Etc/UTC}
     volumes:
       - ${RD_DATA_DIR:-./data}:/opt/rd-usb/data
       - ../unraid/start.sh:/opt/rd-usb-launcher/start.sh:ro
-      - ../tools/rd-usb-mdns.py:/opt/rd-usb-launcher/rd-usb-mdns.py:ro
-      - ../tools/rd-usb-rfcomm-bind.sh:/opt/rd-usb-launcher/rd-usb-rfcomm-bind.sh:ro
-      - ../tools/rd-usb-config.py:/opt/rd-usb-launcher/rd-usb-config.py:ro
-      - ../tools/rd-usb-watchdog.py:/opt/rd-usb-launcher/rd-usb-watchdog.py:ro
+      - ../rd_usb/rootfs/usr/lib/rd-usb/rd_usb_config.py:/opt/rd-usb-launcher/rd_usb_config.py:ro
+      - ../rd_usb/rootfs/usr/lib/rd-usb/rd_usb_mdns.py:/opt/rd-usb-launcher/rd_usb_mdns.py:ro
+      - ../rd_usb/rootfs/usr/lib/rd-usb/rd_usb_rfcomm_bridge.py:/opt/rd-usb-launcher/rd_usb_rfcomm_bridge.py:ro
+      - ../rd_usb/rootfs/usr/lib/rd-usb/rd_usb_watchdog.py:/opt/rd-usb-launcher/rd_usb_watchdog.py:ro
+      - ../rd_usb/rootfs/usr/lib/rd-usb/requirements.txt:/opt/rd-usb-launcher/requirements.txt:ro
       # Host already runs BlueZ (most desktop Linux, Raspberry Pi OS): set RD_BLUETOOTH=false and
       # use the host's bluetoothd over its system bus instead of starting a second one.
       # - /run/dbus:/run/dbus:ro
     # Plain Docker/Compose only reports "unhealthy"; it does not restart the container for it.
     # `restart: unless-stopped` covers the launcher exiting, which it does when rd-usb dies.
+    # A static file, not the index page: each index GET makes rd-usb trim its log, which the
+    # reconnect watchdog reads. RD_LISTEN 0.0.0.0 is reached on 127.0.0.1.
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1:$${RD_PORT}/ || exit 1"]
+      test:
+        - CMD-SHELL
+        - >-
+          h="$${RD_LISTEN:-0.0.0.0}"; [ "$$h" = 0.0.0.0 ] && h=127.0.0.1;
+          case "$$h" in *:*) h="[$$h]" ;; esac;
+          curl -fsS -o /dev/null "http://$$h:$${RD_PORT}/static/css/styles.css" || exit 1
       interval: 30s
       timeout: 5s
       start_period: 60s
