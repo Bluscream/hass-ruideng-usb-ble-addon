@@ -14,10 +14,29 @@
 - Dropped the `NET_ADMIN` capability and the `/dev/rfcomm0`–`3` device entries; the four-meter
   limit is gone. The reconnect watchdog works on the bridged ports (no rebinding needed).
 - Fix: the Home Assistant discovery announced the Ingress path, which answers 403 to anything but
-  the Supervisor. nginx now serves rd-usb without that path on port 45010 (loopback and the
-  add-on's internal address), admitting only the host's own addresses, loopback and Home
-  Assistant's internal network, and the add-on announces `host: 127.0.0.1`, `path: "/"` and
-  `meters` as a list of the meters that got a port. rd-usb itself moved to loopback port 45011.
+  the Supervisor. nginx now serves rd-usb without that path on `127.0.0.1:45010` only (Core
+  shares the host network; nothing else reaches it), and the add-on announces `host: 127.0.0.1`,
+  `path: "/"` and `meters` as a list of the meters that got a port. The announcement is retried
+  until rd-usb answers. rd-usb itself moved to loopback port 45011.
+- Fix: the reconnect watchdog undid a deliberate Disconnect or handover after a few minutes.
+  rd-usb logs every reading and trims its log to 250 rows on each index page request (the
+  healthcheck made one every 30 s), so the session start left the window the watchdog read. It
+  now reads the log incrementally and keeps the session state; the healthcheck requests a static
+  file. It also retries a failed connect at start, and on a bridged port counts a connection as
+  working only once a reading arrives, so its backoff grows while the meter is away.
+- The RFCOMM bridge, the reconnect watchdog and nginx are supervised: if one ends, the add-on
+  exits for the Supervisor watchdog to restart it. rd-usb runs in its own process group, so a
+  stop also ends its meter process instead of leaving the port open.
+- On-receive: calls never overlap and are time-limited (60 s for the command, 30 s for MQTT);
+  an MQTT failure is one log line. The broker credentials live in a root-only file instead of
+  every process's environment (no security boundary: the command runs as root).
+- MQTT: switching rd-usb to another meter or model clears the old device's discovery.
+- Version: read from the image's `/opt/rd-usb/version.txt`; Python packages are installed
+  hash-checked from one `requirements.txt` shared with Unraid and compose.
+- Unraid and compose use the same RFCOMM bridge: `/run/rd-usb/rfcommN` replaces
+  `/dev/rfcommN`, the `rfcomm` binding script is gone, and the launcher uses the add-on's own
+  helper files (new names, see the README). `RD_USB_VERSION` is gone; the compose time zone
+  defaults to UTC. A crashed `bluetoothd` is restarted up to five times.
 - MQTT: devices are named `<model> <MAC>` (also for bridged ports) with entity ids
   `sensor.rd_usb_<model>_<mac>_<value>`; the retained 0.1.x discovery named after the port or
   the colon-separated MAC is cleared, so that old device disappears. **Unique ids change once:**

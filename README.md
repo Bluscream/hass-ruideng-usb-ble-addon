@@ -18,9 +18,9 @@
 [kolinger/rd-usb](https://github.com/kolinger/rd-usb), the web interface and logger for
 RuiDeng / RDTech **UM24C, UM25C, UM34C** (Bluetooth classic) and **TC66C** (Bluetooth LE or USB)
 meters, packaged three ways: a **Home Assistant add-on**, an **Unraid template** and a **Docker
-Compose** stack. All three run the same launcher logic on top of the upstream image: meters
-without an SDP record work out of the box, rd-usb reconnects after a dropped link, and Home
-Assistant discovers the server.
+Compose** stack. All three run the same helpers on top of the upstream image: UM meters (which
+publish no SDP record) work through an RFCOMM bridge, rd-usb reconnects after a dropped link, and
+Home Assistant discovers the server.
 
 > [!TIP]
 > **Companion integration:**
@@ -44,7 +44,8 @@ Pick **one** of them per meter; see [one meter, one connection](#one-meter-one-c
 ## Home Assistant add-on
 
 1. Click the button above, or add `https://github.com/Bluscream/hass-ruideng-usb-ble-addon`
-   under **Settings → Add-ons → Add-on store → ⋮ → Repositories**.
+   under **Settings → Apps → Install app → ⋮ → Repositories** (Home Assistant calls add-ons
+   *apps* now).
 2. Install **RD-USB**, start it, open it from the sidebar.
 3. UM meters: put the meter's address into `rfcomm_bind`, restart, and pick **"<model> Serial"**
    with the port `/run/rd-usb/rfcomm0` on rd-usb's Setup page. TC66C: scan (BLE) or pick its
@@ -54,15 +55,17 @@ Full documentation: [`rd_usb/DOCS.md`](rd_usb/DOCS.md).
 
 ## Unraid
 
-The template runs the upstream image unchanged with five launcher files mounted read-only from
-`/mnt/user/appdata/rd-usb`:
+The template runs the upstream image unchanged with the launcher and the add-on's own helper
+files mounted read-only from `/mnt/user/appdata/rd-usb`:
 
 ```bash
 cd /mnt/user/appdata/rd-usb
 base=https://raw.githubusercontent.com/Bluscream/hass-ruideng-usb-ble-addon/main
-curl -fsSLO "$base/unraid/start.sh" && curl -fsSLO "$base/tools/rd-usb-mdns.py" \
-  && curl -fsSLO "$base/tools/rd-usb-rfcomm-bind.sh" && curl -fsSLO "$base/tools/rd-usb-config.py" \
-  && curl -fsSLO "$base/tools/rd-usb-watchdog.py" && chmod +x start.sh rd-usb-rfcomm-bind.sh
+curl -fsSLO "$base/unraid/start.sh"
+for f in rd_usb_config.py rd_usb_mdns.py rd_usb_rfcomm_bridge.py rd_usb_watchdog.py requirements.txt; do
+  curl -fsSLO "$base/rd_usb/rootfs/usr/lib/rd-usb/$f"
+done
+rm -f rd-usb-*.py rd-usb-rfcomm-bind.sh   # files of 0.1.1 and older
 curl -fsSL -o /boot/config/plugins/dockerMan/templates-user/my-rd-usb.xml "$base/unraid/my-rd-usb.xml"
 ```
 
@@ -91,14 +94,20 @@ unless stopped and has a healthcheck. On a host that already runs BlueZ, set
 ### What the Unraid/Compose launcher does
 
 - starts D-Bus and `bluetoothd` (unless `RD_BLUETOOTH=false` or `/run/dbus` is mounted from the
-  host); a `bluetoothd` crash only logs a warning so USB meters keep working
-- binds the meters in `RD_RFCOMM_BIND` (space-separated) to `/dev/rfcomm0`, `/dev/rfcomm1`, … on
-  channel 1, releasing and binding again on every start and releasing on stop; nodes bound to
-  another address are left alone
+  host); a crashed `bluetoothd` is restarted up to five times, then the container stops
+- serves the meters in `RD_RFCOMM_BIND` (space-separated) as `/run/rd-usb/rfcomm0`,
+  `/run/rd-usb/rfcomm1`, … through the RFCOMM bridge
 - sets rd-usb's *Connect automatically* from `RD_AUTOCONNECT` and its serial timeout from
   `RD_SERIAL_TIMEOUT`, keeping auto-connect off until a meter is stored (rd-usb would crash)
 - reconnects after an unintended link drop (`RD_RECONNECT`), never after a deliberate Disconnect
-- advertises `_rd-usb._tcp` over mDNS (`RD_MDNS`) with the bound meters, so the integration finds it
+- advertises `_rd-usb._tcp` over mDNS (`RD_MDNS`) with the served meters, so the integration
+  finds it; zeroconf is installed hash-checked into the data folder on first start (needs
+  internet then)
+- stops the container when rd-usb, the bridge or the watchdog ends, and stops rd-usb's whole
+  process group so its meter process never keeps the port
+
+Upgrading from 0.1.1 or older: download the new files (above), and change the port on rd-usb's
+Setup page from `/dev/rfcomm0` to `/run/rd-usb/rfcomm0`.
 
 ## Plain rd-usb on a NAS
 
@@ -106,8 +115,8 @@ Keep your own `kolinger/rd-usb` container and run only the advertiser next to it
 integration discovers it:
 
 ```bash
-pip install zeroconf
-python tools/rd-usb-mdns.py --port 5010 --version 1.24.2+d4ee89e --meters 00:16:A6:00:1C:E3
+pip install --require-hashes -r rd_usb/rootfs/usr/lib/rd-usb/requirements.txt
+python rd_usb/rootfs/usr/lib/rd-usb/rd_usb_mdns.py --port 5010 --version 1.24.2 --meters 00:16:A6:00:1C:E3
 ```
 
 ## One meter, one connection
@@ -125,20 +134,20 @@ add-on, a NAS container, the integration's direct mode and the phone app must ta
 
 Details: [Sharing a meter](rd_usb/DOCS.md#sharing-a-meter-one-meter-one-consumer).
 
-## UM meters: pty bridge vs. rfcomm binding
+## UM meters: the RFCOMM bridge
 
 UM meters publish no SDP record, so rd-usb's Bluetooth mode cannot find them ("Bluetooth service
 not found"). Its **"<model> Serial"** mode works instead, given a serial port that reaches RFCOMM
-channel 1:
+channel 1. All three variants serve each configured meter as a pseudo-terminal at
+`/run/rd-usb/rfcommN`, bridged to an RFCOMM socket that is connected only while rd-usb holds the
+port open. A dropped link hangs the port up like a dropped Bluetooth serial port, so rd-usb's own
+retries and the reconnect watchdog work as with a real one. No pairing or PIN is needed.
 
-| | Home Assistant add-on | Unraid / Compose |
-| :--- | :--- | :--- |
-| Port | `/run/rd-usb/rfcommN`, a pty | `/dev/rfcommN`, a kernel RFCOMM TTY |
-| Mechanism | an RFCOMM socket bridged to the pty, connected while rd-usb holds the port open | `rfcomm bind` (needs `NET_ADMIN` and the device node) |
-| Why | the Supervisor only lets an add-on open device nodes that existed at its start; a bound `/dev/rfcomm0` appears later and fails with *Operation not permitted* | privileged containers can open the node, and the binding is proven there |
-
-Both free the meter when rd-usb disconnects, and both make a dropped link look the same to
-rd-usb, so its retries and the reconnect watchdog behave identically. No pairing or PIN is needed.
+Up to 0.1.1, `/dev/rfcommN` was bound with `rfcomm bind` instead. That cannot work in the add-on
+(the Supervisor only lets an add-on open device nodes that existed at its start, so a node bound
+later fails with *Operation not permitted*), needs `NET_ADMIN`, and leaves bindings stuck in
+*closed* or *disconnecting*. The bridge needs no device node and no capability, so it replaced
+the binding everywhere.
 
 On a weak link (around -80 dBm) one UM34C reading takes about 4 s: set rd-usb's rate to 2 s or
 more and the serial timeout to 20.
@@ -171,8 +180,8 @@ unasked; enable the ones you want under the device.
 
 ```bash
 yamllint --strict .
-shellcheck rd_usb/rootfs/usr/bin/* unraid/start.sh tools/rd-usb-rfcomm-bind.sh
-ruff format --check . && ruff check . && mypy --strict rd_usb/rootfs/usr/lib/rd-usb tests tools && pytest
+shellcheck rd_usb/rootfs/usr/bin/* unraid/start.sh scripts/brand.sh
+ruff format --check . && ruff check . && mypy --strict rd_usb/rootfs/usr/lib/rd-usb tests scripts && pytest
 docker build -t rd-usb-addon rd_usb
 # artwork (shared drawing with the integration)
 docker run --rm -v "$PWD:/src" -w /src python:3.14 bash scripts/brand.sh
@@ -180,9 +189,9 @@ docker run --rm -v "$PWD:/src" -w /src python:3.14 bash scripts/brand.sh
 
 The image is pinned by digest (rd-usb 1.24.2) in [`rd_usb/Dockerfile`](rd_usb/Dockerfile),
 [`compose/compose.yaml`](compose/compose.yaml) and the Unraid template. To bump it, run
-`docker buildx imagetools inspect kolinger/rd-usb:latest`, put the new index digest into all
-three and the matching version into `RD_USB_VERSION`. The GitHub workflows only run by hand
-(`workflow_dispatch`).
+`docker buildx imagetools inspect kolinger/rd-usb:latest` and put the new index digest into all
+three (a test keeps them equal). The version shown and advertised comes from the image's own
+`/opt/rd-usb/version.txt`. The GitHub workflows only run by hand (`workflow_dispatch`).
 
 ## Credits and license
 

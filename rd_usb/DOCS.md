@@ -16,7 +16,8 @@ reads meters directly or through rd-usb, and hands a meter over between them.
 
 ## Installation
 
-1. Add this repository under **Settings → Add-ons → Add-on store → ⋮ → Repositories**.
+1. Add this repository under **Settings → Apps → Install app → ⋮ → Repositories** (Home
+   Assistant calls add-ons *apps* now).
 2. Install **RD-USB**, start it, and open it from the sidebar.
 3. On the **Setup** page, pick your meter model, then scan for it (Bluetooth) or pick its serial
    port (USB), and press **Connect**.
@@ -81,7 +82,8 @@ only produce timeouts on both sides. So:
   to 5 minutes. It never undoes a deliberate disconnect: **Disconnect** on rd-usb's page and the
   integration's handover (`close`) leave a "Disconnecting" entry in rd-usb's log, a dropped link
   does not, and after a deliberate disconnect the watchdog stays idle until rd-usb is connected
-  again by someone. It also follows rd-usb's *Connect automatically* option at runtime.
+  again by someone. It also retries a failed connect at start (meter off), and only counts a
+  connection as working once a reading arrives.
 - The add-on publishes which meters it holds as `meters` (the `rfcomm_bind` addresses that got
   a port, uppercase) in its Home Assistant discovery and mDNS record. The integration
   uses this to find which rd-usb server a meter belongs to.
@@ -130,9 +132,8 @@ two ways:
   (`meters` is empty without `rfcomm_bind`). Home Assistant then offers to set up the
   integration. The add-on repeats it every 10 minutes, so it comes back after a Supervisor or
   Core restart. That endpoint serves rd-usb without the Ingress path (Ingress itself only admits
-  the Supervisor's proxy). It listens on loopback and the add-on's internal address and accepts
-  only the host's own addresses (Home Assistant Core shares the host network) and Home
-  Assistant's internal network; other machines on your network are refused.
+  the Supervisor's proxy). It listens on loopback only: Home Assistant Core shares the host
+  network and reaches it there, while other machines and other add-ons cannot.
 - **mDNS** (`mdns_advertise`), when `direct_port` is set: service `_rd-usb._tcp.local.` on
   `direct_port`, with TXT records `version` (rd-usb version), `path` (the Ingress path rd-usb
   runs under), `ingress=1` and `meters` (as in the discovery payload).
@@ -157,11 +158,14 @@ add-on verifies its certificate against the system CA store. The sensors become 
 reading arrives for three report intervals (at least a minute), for example while rd-usb is
 disconnected.
 
-The discovery message is retained on the broker. After uninstalling the add-on, delete the
+The discovery message is retained on the broker. When rd-usb is switched to another meter or
+model, the add-on clears the old device's discovery. After uninstalling the add-on, delete the
 device under **Settings → Devices** (MQTT) so it does not come back.
 
-Readings are only sent while rd-usb is connected to the meter. Set **Connect automatically** to
-*Yes* on rd-usb's Setup page so it reconnects after the add-on restarts.
+Readings are only sent while rd-usb is connected to the meter. To have it connect after the
+add-on restarts, turn on the add-on's `autoconnect` option; the add-on sets rd-usb's own
+*Connect automatically* from it on every start, so changing that on rd-usb's Setup page does not
+last.
 
 ### On-receive command
 
@@ -176,8 +180,12 @@ readings since the last call reaches it in one of two ways:
   `$RD_USB_PAYLOAD`, for example `python3 /config/forward.py "$1"`. Nothing is appended to
   the command, so reference the path yourself.
 
-The add-on deletes the file afterwards, so copy what you need. The command does not see the
-MQTT broker credentials.
+The add-on deletes the file afterwards, so copy what you need. The command may run for at most
+60 seconds, and calls never overlap: while one still runs, the next batch is skipped.
+
+The command runs as root inside the add-on, so it can reach anything the add-on can. The add-on
+keeps the MQTT broker credentials out of the environment of rd-usb and of your command (they
+live in a root-only file), but that is no security boundary: only use commands you trust.
 
 ### Direct access
 
@@ -185,12 +193,14 @@ MQTT broker credentials.
 every interface of the host, VPN interfaces such as Tailscale or ZeroTier included, and rd-usb
 accepts cross-origin requests from any site (CORS `*`). Anyone who reaches the port can control
 the meter connection and delete data. Leave it empty unless you need it. It cannot be 45010 or
-45011, which the add-on uses itself.
+45011: the add-on uses these fixed ports on loopback (the discovery endpoint and rd-usb itself).
+It listens on IPv4 only.
 
 ## Restarts
 
-Turn on **Watchdog** on the add-on's Info page to have the Supervisor restart it when rd-usb or
-nginx stops. Without it, a crashed add-on stays stopped.
+Turn on **Watchdog** on the add-on's Info page to have the Supervisor restart it when nginx,
+rd-usb, the RFCOMM bridge or the reconnect watchdog stops. Without it, a crashed add-on stays
+stopped.
 
 ## Data
 

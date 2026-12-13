@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Render the brand artwork reproducibly (pinned fonts and renderer), as in the companion
-# integration's scripts/brand.sh.
+# Render the brand artwork with a pinned renderer (cairosvg); the fonts come from the Debian
+# release of the python:3.14 image. As in the companion integration's scripts/brand.sh.
 # Usage (from the repo root): docker run --rm -v "$PWD:/src" -w /src python:3.14 bash scripts/brand.sh
 set -euo pipefail
 apt-get update -qq

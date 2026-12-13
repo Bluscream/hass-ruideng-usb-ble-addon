@@ -118,11 +118,11 @@ def main() -> None:
         cairosvg.svg2png(bytestring=sources[source].encode(), write_to=str(target), output_width=width)
 
     render("banner.svg", ASSETS / "banner.png", 1280)
+    # README banner; the Unraid template's <Icon>.
     render("icon.svg", ASSETS / "icon.png", 512)
-    render("logo-light.svg", ASSETS / "logo-light.png", 900)
-    render("logo.svg", ASSETS / "logo.png", 900)
     # Add-on store (contributors.home-assistant.io, apps presentation): icon.png square,
-    # 128x128 recommended; logo.png around 250x100. The Unraid template's <Icon> uses icon.png.
+    # 128x128 recommended; logo.png around 250x100. logo.svg and logo-light.svg stay as SVG
+    # sources for anyone who needs the wordmark on a light or dark page.
     render("icon.svg", ADDON / "icon.png", 128)
     render("store-logo.svg", ADDON / "logo.png", 250)
     sys.stdout.write("brand assets written\n")
