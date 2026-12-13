@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.2
+
+- Fix: with `autoconnect` on but no meter stored yet, rd-usb stopped at start
+  (`KeyError: 'version'` in its auto-connect) and the add-on died. Auto-connect now stays off,
+  with a warning, until rd-usb's config holds a complete meter (`version`, `name`, `rate`, and
+  `port` for Serial/USB models). Also applies to the Unraid and compose launchers.
+- Fix: rd-usb could not open `/dev/rfcomm0` ("Operation not permitted"): the Supervisor's device
+  cgroup only admits nodes that exist when the add-on starts, and the binding created it later.
+  `rfcomm_bind` meters are now served as ptys at `/run/rd-usb/rfcomm0`… bridged to an RFCOMM
+  socket on channel 1, connected only while rd-usb holds the port open, hung up and re-offered
+  when the link drops. **Change the port in rd-usb's setup to `/run/rd-usb/rfcomm0`.**
+- Dropped the `NET_ADMIN` capability and the `/dev/rfcomm0`–`3` device entries; the four-meter
+  limit is gone. The reconnect watchdog works on the bridged ports (no rebinding needed).
+- Fix: the Home Assistant discovery announced the Ingress path, which answers 403 to anything but
+  the Supervisor. The add-on now serves rd-usb without that path on port 45010 of its internal
+  address (Home Assistant's internal network and loopback only) and announces `path: "/"` with
+  `meters` as a list of the meters that got a port.
+
 ## 0.1.1
 
 - `reconnect_watchdog` (default on, acts only while `autoconnect` is on): after a dropped RFCOMM

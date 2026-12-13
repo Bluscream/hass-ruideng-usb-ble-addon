@@ -31,27 +31,28 @@ configuration:
   rfcomm_bind:
     name: RFCOMM-Bindung (UM-Messgeräte)
     description: >-
-      Bluetooth-Adressen von UM24C/UM25C/UM34C-Messgeräten, gebunden an /dev/rfcomm0,
-      /dev/rfcomm1, ... (bis zu vier). Der Bluetooth-Modus von rd-usb findet UM-Messgeräte nicht;
-      wähle stattdessen "<Modell> Serial" und den Port /dev/rfcommN in der rd-usb-Einrichtung.
+      Bluetooth-Adressen von UM24C/UM25C/UM34C-Messgeräten, bereitgestellt als Ports
+      /run/rd-usb/rfcomm0, /run/rd-usb/rfcomm1, ... Der Bluetooth-Modus von rd-usb findet
+      UM-Messgeräte nicht; wähle stattdessen "<Modell> Serial" und trage den Port
+      /run/rd-usb/rfcommN in der rd-usb-Einrichtung ein.
   autoconnect:
     name: Beim Start verbinden
     description: >-
       rd-usb verbindet sich gleich beim Start des Add-ons mit dem gespeicherten Messgerät.
       Standardmäßig aus: Ein UM-Messgerät nimmt nur eine Verbindung an, die ein anderes rd-usb oder
       der Direktmodus der Integration belegen könnte. Setzt bei jedem Start die rd-usb-Option
-      "Connect automatically".
+      "Connect automatically"; bleibt aus, bis einmal ein Messgerät verbunden war.
   reconnect_watchdog:
     name: Nach Verbindungsabbruch neu verbinden
     description: >-
       Solange "Beim Start verbinden" an ist, verbindet rd-usb neu, wenn die Bluetooth-Verbindung
-      zu einem gebundenen Messgerät abbricht (bindet /dev/rfcommN bei Bedarf neu), mit Wartezeiten
+      zu einem RFCOMM-Messgerät abbricht, mit Wartezeiten
       von 10 Sekunden bis 5 Minuten. Nach "Disconnect" oder einer Übergabe an die Integration
       wird nie neu verbunden; ohne "Beim Start verbinden" passiert nichts.
   serial_timeout:
     name: Serielles Zeitlimit
     description: >-
-      Sekunden, die rd-usb über seriell oder /dev/rfcommN auf einen Messwert wartet (rd-usb-Standard
+      Sekunden, die rd-usb über seriell oder /run/rd-usb/rfcommN auf einen Messwert wartet (rd-usb-Standard
       10). 20 hilft bei schwachen Bluetooth-Verbindungen, wo ein UM34C-Messwert etwa 4 Sekunden
       dauern kann.
   mdns_advertise:

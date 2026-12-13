@@ -7,7 +7,8 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRIPT = ROOT / "rd_usb/rootfs/usr/bin/rd-usb-rfcomm-bind"
+# Unraid/compose only: the add-on uses rd_usb_rfcomm_bridge.py instead.
+SCRIPT = ROOT / "tools/rd-usb-rfcomm-bind.sh"
 
 # Mimics bluez's rfcomm: state lives in $STATE/<index>; like the real tool it exits 0 even when
 # the bind ioctl fails (FAIL_BIND=1), which is what the script must not trust.
@@ -43,10 +44,6 @@ def run(tmp_path: Path, *macs: str, fail_bind: bool = False) -> tuple[int, list[
     calls_file = state / "calls"
     calls = calls_file.read_text(encoding="utf-8").splitlines() if calls_file.exists() else []
     return result.returncode, calls, dev
-
-
-def test_standalone_copy_is_identical() -> None:
-    assert (ROOT / "tools/rd-usb-rfcomm-bind.sh").read_bytes() == SCRIPT.read_bytes()
 
 
 def test_binds_each_mac_in_order_on_channel_1(tmp_path: Path) -> None:

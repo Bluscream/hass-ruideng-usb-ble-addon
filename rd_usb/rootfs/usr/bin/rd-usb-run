@@ -101,14 +101,22 @@ http {
             include /etc/nginx/rd-usb-proxy.conf;
         }
     }
-    # Endpoint announced through Supervisor discovery. Home Assistant Core runs in the host
-    # network, so its connections to the add-on's address come from that address itself.
+    # Plain endpoint announced through Supervisor discovery (path "/"), for Home Assistant Core
+    # and nothing else on the LAN: it listens on the add-on's internal address only and admits
+    # the Supervisor's network (172.30.32.0/23, where Core's connections to that address come
+    # from) and loopback. "/" maps into rd-usb's prefix; links rd-usb renders already carry the
+    # prefix (static files, Socket.IO) and pass through unchanged.
     server {
         listen ${ingress_ip}:${BACKEND_PORT};
-        allow ${ingress_ip};
+        allow 172.30.32.0/23;
+        allow 127.0.0.0/8;
         deny all;
-        location / {
+        location ^~ ${ingress_entry}/ {
             proxy_pass http://127.0.0.1:${BACKEND_PORT};
+            include /etc/nginx/rd-usb-proxy.conf;
+        }
+        location / {
+            proxy_pass http://127.0.0.1:${BACKEND_PORT}${ingress_entry}\$request_uri;
             include /etc/nginx/rd-usb-proxy.conf;
         }
     }${direct_server}
@@ -130,31 +138,20 @@ if bashio::var.true "${RD_USB_MQTT_ENABLED}" || [[ -n "${RD_USB_CUSTOM_COMMAND:-
         --on-receive-interval "${RD_USB_ON_RECEIVE_INTERVAL}")
 fi
 
-# UM meters publish no SDP record, so they are bound to /dev/rfcommN for rd-usb's "<model> Serial"
-# mode. config.yaml lists rfcomm0-3 under devices, so only four can be granted.
-readonly RFCOMM_MAX=4
+# UM meters publish no SDP record, so rd-usb's Bluetooth mode cannot find them. Each rfcomm_bind
+# MAC gets a pty at ${RFCOMM_DIR}/rfcommN, backed by an RFCOMM socket to channel 1 while rd-usb
+# holds it open, for rd-usb's "<model> Serial" mode. A kernel-bound /dev/rfcommN cannot be used
+# here: the Supervisor's device cgroup only admits nodes present at container start, so opening one
+# created later fails with EPERM. The bridge needs no device node and no capability.
+readonly RFCOMM_DIR=/run/rd-usb
 mapfile -t rfcomm_macs < <(bashio::config 'rfcomm_bind')
-if ((${#rfcomm_macs[@]} > RFCOMM_MAX)); then
-    bashio::log.warning "Only the first ${RFCOMM_MAX} rfcomm_bind entries are used."
-    rfcomm_macs=("${rfcomm_macs[@]:0:RFCOMM_MAX}")
-fi
-if ((${#rfcomm_macs[@]} > 0)) && ! /usr/bin/rd-usb-rfcomm-bind "${rfcomm_macs[@]}"; then
-    bashio::log.warning "Some rfcomm_bind entries could not be bound; see above."
-fi
-# "N MAC" for every position actually bound to its MAC; failed or foreign positions are left out.
-bound=()
-if ((${#rfcomm_macs[@]} > 0)); then
-    mapfile -t bound < <(/usr/bin/rd-usb-rfcomm-bind --bound "${rfcomm_macs[@]}")
-fi
-# Published as "meters" (mDNS TXT and Supervisor discovery): which meters this server holds, so
-# the integration can hand a meter over instead of fighting for its single RFCOMM link.
-bound_macs=()
-watchdog_meters=()
-for entry in "${bound[@]}"; do
-    bound_macs+=("${entry#* }")
-    watchdog_meters+=(--meter "${entry%% *}=${entry#* }")
+bridge_args=()
+index=0
+for mac in "${rfcomm_macs[@]}"; do
+    bridge_args+=(--meter "${index}=${mac^^}")
+    index=$((index + 1))
 done
-meters="$(IFS=,; echo "${bound_macs[*]}")"
+
 
 # A UM meter accepts one RFCOMM link. Unless autoconnect is on, rd-usb waits for someone to press
 # Connect (or for the integration to send "open") instead of grabbing the meter at start.
@@ -188,6 +185,34 @@ bashio::log.info "Starting nginx on ${ingress_ip}:${ingress_port} for Ingress."
 nginx -g 'daemon off;' &
 nginx_pid=$!
 
+# The bridge runs before rd-usb, so an auto-connect at rd-usb's start finds its port. It is a
+# helper: if it dies, rd-usb's port fails and the add-on keeps serving USB meters.
+bridged_macs=()
+watchdog_meters=()
+if ((${#bridge_args[@]} > 0)); then
+    rm -rf "${RFCOMM_DIR}"
+    python /usr/lib/rd-usb/rd_usb_rfcomm_bridge.py --link-dir "${RFCOMM_DIR}" "${bridge_args[@]}" &
+    helper_pids+=("$!")
+    for _ in {1..50}; do
+        [[ -L "${RFCOMM_DIR}/rfcomm$((${#rfcomm_macs[@]} - 1))" ]] && break
+        sleep 0.1
+    done
+    index=0
+    for mac in "${rfcomm_macs[@]}"; do
+        if [[ -L "${RFCOMM_DIR}/rfcomm${index}" ]]; then
+            bridged_macs+=("${mac^^}")
+            watchdog_meters+=(--meter "${index}=${mac^^}")
+        else
+            bashio::log.warning "${mac} has no port at ${RFCOMM_DIR}/rfcomm${index}; see the bridge's log above."
+        fi
+        index=$((index + 1))
+    done
+fi
+# Published as "meters" (mDNS TXT and Supervisor discovery): which meters this server holds, so
+# the integration can hand a meter over instead of fighting for its single RFCOMM link.
+meters="$(IFS=,; echo "${bridged_macs[*]}")"
+meters_json="$(jq -cn '$ARGS.positional' --args "${bridged_macs[@]}")"
+
 bashio::log.info "Starting rd-usb on 127.0.0.1:${BACKEND_PORT} with prefix ${ingress_entry}."
 python /opt/rd-usb/web.py "${BACKEND_PORT}" --listen 127.0.0.1 --daemon \
     --data-dir "${DATA_DIR}" --prefix "${ingress_entry}" "${on_receive_args[@]}" &
@@ -216,7 +241,8 @@ announce_discovery() {
         return
     fi
     local config sent=false
-    config="$(bashio::var.json host "$(bashio::app.hostname)" port "^${BACKEND_PORT}" path "${ingress_entry}" meters "${meters}")"
+    # The plain endpoint below, not the ingress path: ingress admits only the Supervisor's proxy.
+    config="$(bashio::var.json host "$(bashio::app.hostname)" port "^${BACKEND_PORT}" path "/" meters "^${meters_json}")"
     while true; do
         if bashio::discovery "${DISCOVERY_SERVICE}" "${config}" >/dev/null; then
             [[ "${sent}" == false ]] && bashio::log.info "Sent Home Assistant discovery for ${DISCOVERY_SERVICE}."
@@ -236,7 +262,7 @@ if bashio::config.true 'autoconnect' && bashio::config.true 'reconnect_watchdog'
     && ((${#watchdog_meters[@]} > 0)); then
     bashio::log.info "Starting the reconnect watchdog."
     python /usr/lib/rd-usb/rd_usb_watchdog.py --url "http://127.0.0.1:${BACKEND_PORT}${ingress_entry}/" \
-        --data-dir "${DATA_DIR}" --bind-command /usr/bin/rd-usb-rfcomm-bind "${watchdog_meters[@]}" &
+        --data-dir "${DATA_DIR}" --dev-dir "${RFCOMM_DIR}" "${watchdog_meters[@]}" &
     helper_pids+=("$!")
 fi
 
@@ -249,13 +275,9 @@ if [[ "${stopping}" != true ]]; then
     wait -n -p died "${nginx_pid}" "${rd_usb_pid}"
     status=$?
 fi
+# Stopping the bridge closes its RFCOMM sockets, which frees the meters for other consumers.
 shutdown
 wait
-# rd-usb has closed its ports now. Release the bindings, so none is left stuck in
-# "disconnecting [tty-attached]" for the next start or for another consumer of the meter.
-if ((${#rfcomm_macs[@]} > 0)); then
-    /usr/bin/rd-usb-rfcomm-bind --release "${rfcomm_macs[@]}"
-fi
 set -e
 if [[ "${stopping}" == true ]]; then
     bashio::exit.ok

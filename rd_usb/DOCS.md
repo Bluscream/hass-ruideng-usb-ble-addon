@@ -23,25 +23,31 @@ Raspberry Pi.
 
 The add-on uses the host's Bluetooth stack (BlueZ, over D-Bus) instead of running its own. It
 needs host networking because Bluetooth classic sockets only work in the host's network
-namespace, and `NET_ADMIN` to bind `/dev/rfcommN` (see below). Adapter power and pairing stay
+namespace. It needs no extra capabilities and no device nodes. Adapter power and pairing stay
 with the host's `bluetoothd`.
 
 ### UM24C, UM25C, UM34C: use rfcomm_bind
 
 UM meters do not publish the SDP service record rd-usb's Bluetooth mode looks for, so connecting
-in that mode fails with *"Bluetooth service not found, try to initiate Setup again"*. Bind the
-meter to a serial device instead:
+in that mode fails with *"Bluetooth service not found, try to initiate Setup again"*. Give the
+meter a serial port instead:
 
 1. Find the meter's address (rd-usb's Bluetooth scan on the Setup page shows it, for example
-   `00:16:A6:00:1C:E3`) and add it to `rfcomm_bind`. The first address becomes `/dev/rfcomm0`,
-   the second `/dev/rfcomm1`, and so on (up to four). Restart the add-on.
-2. On rd-usb's Setup page choose **"<model> Serial"** (for example *UM34C Serial*) and the port
-   `/dev/rfcomm0`, then connect.
+   `00:16:A6:00:1C:E3`) and add it to `rfcomm_bind`. The first address gets the port
+   `/run/rd-usb/rfcomm0`, the second `/run/rd-usb/rfcomm1`, and so on. Restart the add-on.
+2. On rd-usb's Setup page choose **"<model> Serial"** (for example *UM34C Serial*), type the port
+   `/run/rd-usb/rfcomm0`, then connect.
 
-The connection opens only while rd-usb holds the port open; a bound port alone does not connect,
-and the add-on never opens it itself. No pairing or PIN is needed. Every start releases and binds
-again, and stopping the add-on releases the binding, so a binding stuck in *"disconnecting
-[tty-attached]"* (which makes every connect attempt time out) never survives a restart.
+Each port is a pseudo-terminal the add-on bridges to an RFCOMM socket on channel 1 of the meter.
+The add-on cannot use a kernel `/dev/rfcommN` binding: such a node is created after the add-on
+starts, and Home Assistant only lets an add-on open device nodes that existed at its start (it
+failed with *"Operation not permitted"*). The Bluetooth connection opens only while rd-usb holds
+the port open, and closes when rd-usb disconnects, so the meter is free for other consumers. No
+pairing or PIN is needed. When the link drops, the port is hung up like a dropped Bluetooth
+serial port and offered again, so rd-usb's next connect gets a working port.
+
+Upgrading from 0.1.1: change the port on rd-usb's Setup page from `/dev/rfcomm0` to
+`/run/rd-usb/rfcomm0`.
 
 On a weak link (around -80 dBm) one UM34C reading takes about 4 seconds over the serial port, so
 rd-usb's default 1-second rate times out. Set the rate on rd-usb's Setup page to **2 s or more**
@@ -61,16 +67,18 @@ only produce timeouts on both sides. So:
 - Leave `autoconnect` off (the default) unless this add-on is the meter's only consumer. rd-usb
   then waits for **Connect** on its page, or for the integration to switch the meter to it,
   instead of grabbing the meter at every start. Turning `autoconnect` on sets rd-usb's own
-  *Connect automatically* option on each start; off clears it.
+  *Connect automatically* option on each start; off clears it. Until a meter has been connected
+  once (rd-usb has no stored meter yet), it stays off with a warning in the log, because rd-usb
+  would otherwise stop at start.
 - With `autoconnect` on, `reconnect_watchdog` (on by default) also reconnects rd-usb after the
-  Bluetooth link drops unintentionally, which rd-usb does not do by itself: it rebinds
-  `/dev/rfcommN` if the binding is closed and asks rd-usb to connect, backing off from 10 seconds
+  Bluetooth link drops unintentionally, which rd-usb does not do by itself: it asks rd-usb to
+  connect again to its `rfcomm_bind` port, backing off from 10 seconds
   to 5 minutes. It never undoes a deliberate disconnect: **Disconnect** on rd-usb's page and the
   integration's handover (`close`) leave a "Disconnecting" entry in rd-usb's log, a dropped link
   does not, and after a deliberate disconnect the watchdog stays idle until rd-usb is connected
   again by someone. It also follows rd-usb's *Connect automatically* option at runtime.
-- The add-on publishes which meters it holds as `meters` (the `rfcomm_bind` addresses,
-  comma-separated, uppercase) in its Home Assistant discovery and mDNS record. The integration
+- The add-on publishes which meters it holds as `meters` (the `rfcomm_bind` addresses that got
+  a port, uppercase) in its Home Assistant discovery and mDNS record. The integration
   uses this to find which rd-usb server a meter belongs to.
 
 Handing a meter over:
@@ -100,10 +108,10 @@ it in while the add-on was running and it does not show up.
 | `mqtt_discovery_prefix` | `homeassistant` | Must match the MQTT integration's discovery prefix. |
 | `on_receive_interval` | `10` | Seconds between MQTT updates and on-receive command calls. |
 | `on_receive_command` | *(empty)* | Script path or bash command run with the path of a JSON file of new readings; see below. |
-| `rfcomm_bind` | *(empty)* | UM meter addresses bound to `/dev/rfcomm0`… for rd-usb's "<model> Serial" mode. Up to four. |
+| `rfcomm_bind` | *(empty)* | UM meter addresses served as the ports `/run/rd-usb/rfcomm0`… for rd-usb's "<model> Serial" mode. |
 | `autoconnect` | `false` | Let rd-usb connect to its stored meter at start. Off, so the add-on does not take a meter another consumer uses; see *Sharing a meter*. |
-| `reconnect_watchdog` | `true` | Reconnect rd-usb after an unintended link drop to a bound meter; never after Disconnect or a handover. Only acts while `autoconnect` is on. |
-| `serial_timeout` | *(empty)* | Seconds rd-usb waits for a reading over serial or `/dev/rfcommN` (rd-usb's default is 10). 20 for weak Bluetooth links. |
+| `reconnect_watchdog` | `true` | Reconnect rd-usb after an unintended link drop to an `rfcomm_bind` meter; never after Disconnect or a handover. Only acts while `autoconnect` is on. |
+| `serial_timeout` | *(empty)* | Seconds rd-usb waits for a reading over serial or an `rfcomm_bind` port (rd-usb's default is 10). 20 for weak Bluetooth links. |
 | `mdns_advertise` | `true` | Announce `direct_port` on the network as `_rd-usb._tcp`. Needs `direct_port`. |
 | `direct_port` | *(empty)* | Also serve the interface on this port on your network. **No login.** |
 
@@ -113,11 +121,12 @@ The add-on announces itself to the **RuiDeng USB meter** integration (`ruideng_u
 two ways:
 
 - **Home Assistant discovery**, always: once rd-usb answers, the add-on sends the Supervisor
-  `{"host": "<add-on hostname>", "port": 45010, "path": "/api/hassio_ingress/<token>",
-  "meters": "<MAC>,<MAC>"}` (`meters` is empty without `rfcomm_bind`). Home
-  Assistant then offers to set up the integration. The add-on repeats it every 10 minutes, so it
-  comes back after a Supervisor or Core restart. That endpoint only accepts connections from
-  Home Assistant itself.
+  `{"host": "<add-on hostname>", "port": 45010, "path": "/", "meters": ["<MAC>", …]}`
+  (`meters` is empty without `rfcomm_bind`). Home Assistant then offers to set up the
+  integration. The add-on repeats it every 10 minutes, so it comes back after a Supervisor or
+  Core restart. That endpoint serves rd-usb without the Ingress path (Ingress itself only admits
+  the Supervisor's proxy); it listens on the add-on's internal address only and accepts
+  connections from Home Assistant's internal network.
 - **mDNS** (`mdns_advertise`), when `direct_port` is set: service `_rd-usb._tcp.local.` on
   `direct_port`, with TXT records `version` (rd-usb version), `path` (the Ingress path rd-usb
   runs under), `ingress=1` and `meters` (as in the discovery payload).

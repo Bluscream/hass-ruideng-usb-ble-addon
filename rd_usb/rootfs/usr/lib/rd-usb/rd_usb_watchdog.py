@@ -11,7 +11,7 @@ It acts only when all of these hold, checked on every round:
 
 - rd-usb's own "Connect automatically" (``setup.auto_connect`` in config.json) is ``yes``, so a
   deployment that leaves the meter to another consumer is never fought;
-- the stored port is a ``/dev/rfcommN`` this instance bound (``--meter N=MAC``);
+- the stored port is a ``<dev-dir>/rfcommN`` this instance bound or bridged (``--meter N=MAC``);
 - rd-usb's status (its sqlite ``status`` table) is ``disconnected``;
 - the watchdog is armed: it has seen rd-usb connect while it was running, and the connection then
   ended without a deliberate close.
@@ -26,7 +26,8 @@ not arm it.
 
 A binding that is not ``clean`` (``closed``, stuck in ``disconnecting``) or missing is bound again
 first, through ``rd-usb-rfcomm-bind --rebind``, which never touches a node bound to another
-address. Attempts back off from ``--min-backoff`` to ``--max-backoff`` seconds and start over once
+address. Ports from rd-usb-rfcomm-bridge (no ``--bind-command``, ``--dev-dir`` its link dir) have
+no binding; the bridge re-offers a hung-up port itself. Attempts back off from ``--min-backoff`` to ``--max-backoff`` seconds and start over once
 rd-usb reports ``connected``. Only the standard library is used: the Unraid launcher runs it in the
 upstream image.
 
@@ -244,7 +245,9 @@ class Watchdog:
     base_url: str
     data_dir: Path
     meters: dict[int, str]
-    bind_command: str
+    # None for meters served by rd-usb-rfcomm-bridge: no kernel binding to check or rebind (the
+    # bridge hangs up and re-offers its port by itself).
+    bind_command: str | None
     backoff: Backoff
     dev_dir: str = "/dev"
     armed: bool = False
@@ -257,7 +260,7 @@ class Watchdog:
         """Read config.json, rd-usb's status and the held binding."""
         config = read_config(self.data_dir)
         index = held_index(config, self.meters, self.dev_dir)
-        binding = rfcomm_show(index) if index is not None else ""
+        binding = rfcomm_show(index) if index is not None and self.bind_command is not None else ""
         return Snapshot(config, read_status(self.data_dir), binding), index
 
     def track(self, status: str | None) -> History:
@@ -305,7 +308,7 @@ class Watchdog:
             return None
         snap, index = found
         mac = self.meters[index]
-        if not binding_ok(snap.binding, mac):
+        if self.bind_command is not None and not binding_ok(snap.binding, mac):
             logger.info("rfcomm%d (%s) is %r; binding it again.", index, mac, snap.binding or "unbound")
             self.rebind(index, mac)
         delay = self.backoff.next()
@@ -319,6 +322,8 @@ class Watchdog:
 
     def rebind(self, index: int, mac: str) -> None:
         """Bind rfcommN to MAC again through rd-usb-rfcomm-bind --rebind."""
+        if self.bind_command is None:
+            return
         try:
             subprocess.run([self.bind_command, "--rebind", str(index), mac], check=False, timeout=60)  # noqa: S603 # fixed launcher command
         except (OSError, subprocess.SubprocessError) as error:
@@ -338,7 +343,8 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Reconnect rd-usb after its RFCOMM link dropped.")
     parser.add_argument("--url", required=True, help="rd-usb base URL including its --prefix")
     parser.add_argument("--data-dir", type=Path, required=True, help="rd-usb --data-dir")
-    parser.add_argument("--bind-command", required=True, help="rd-usb-rfcomm-bind")
+    parser.add_argument("--bind-command", help="rd-usb-rfcomm-bind; omit for rd-usb-rfcomm-bridge ports")
+    parser.add_argument("--dev-dir", default="/dev", help="directory of the rfcommN ports (bridge: its --link-dir)")
     parser.add_argument("--meter", type=parse_meter, action="append", default=[], help="N=MAC of a bound meter")
     parser.add_argument("--interval", type=float, default=10, help="seconds between checks")
     parser.add_argument("--min-backoff", type=float, default=10)
@@ -349,7 +355,12 @@ def main(argv: list[str]) -> int:
         logger.info("No bound meters; the reconnect watchdog has nothing to watch.")
         return 0
     watchdog = Watchdog(
-        args.url, args.data_dir, dict(args.meter), args.bind_command, Backoff(args.min_backoff, args.max_backoff)
+        args.url,
+        args.data_dir,
+        dict(args.meter),
+        args.bind_command,
+        Backoff(args.min_backoff, args.max_backoff),
+        dev_dir=args.dev_dir.rstrip("/"),
     )
     watchdog.settle = args.settle
     logger.info("Reconnect watchdog for %s.", ", ".join(f"rfcomm{i}={m}" for i, m in sorted(watchdog.meters.items())))

@@ -28,26 +28,27 @@ configuration:
   rfcomm_bind:
     name: RFCOMM bind (UM meters)
     description: >-
-      Bluetooth addresses of UM24C/UM25C/UM34C meters, bound to /dev/rfcomm0, /dev/rfcomm1, ...
-      (up to four). UM meters cannot be found by rd-usb's Bluetooth mode; choose "<model> Serial"
-      and the /dev/rfcommN port in rd-usb's setup instead.
+      Bluetooth addresses of UM24C/UM25C/UM34C meters, served as the ports /run/rd-usb/rfcomm0,
+      /run/rd-usb/rfcomm1, ... UM meters cannot be found by rd-usb's Bluetooth mode; choose
+      "<model> Serial" and type the /run/rd-usb/rfcommN port in rd-usb's setup instead.
   autoconnect:
     name: Connect at start
     description: >-
       Let rd-usb connect to its stored meter as soon as the add-on starts. Off by default: a UM
       meter accepts only one connection, so another rd-usb or the integration's direct mode could
-      be using it. Sets rd-usb's own "Connect automatically" setup option on every start.
+      be using it. Sets rd-usb's own "Connect automatically" setup option on every start; stays
+      off until a meter has been connected once.
   reconnect_watchdog:
     name: Reconnect after link loss
     description: >-
-      While "Connect at start" is on, reconnect rd-usb when the Bluetooth link to a bound meter
-      drops (rebinding /dev/rfcommN if needed), retrying every 10 seconds up to every 5 minutes.
+      While "Connect at start" is on, reconnect rd-usb when the Bluetooth link to an RFCOMM-bind
+      meter drops, retrying every 10 seconds up to every 5 minutes.
       Never reconnects after Disconnect or a handover to the integration, and does nothing while
       "Connect at start" is off.
   serial_timeout:
     name: Serial timeout
     description: >-
-      Seconds rd-usb waits for a reading over serial or /dev/rfcommN (rd-usb's default is 10).
+      Seconds rd-usb waits for a reading over serial or /run/rd-usb/rfcommN (rd-usb's default is 10).
       20 helps with weak Bluetooth links, where one UM34C reading can take about 4 seconds.
   mdns_advertise:
     name: Advertise over mDNS

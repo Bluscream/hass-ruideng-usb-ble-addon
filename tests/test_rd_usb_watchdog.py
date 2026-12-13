@@ -187,6 +187,29 @@ def test_drop_between_two_rounds_still_arms(tmp_path: Path, monkeypatch: pytest.
     assert len(rec.opens) == 1
 
 
+def test_bridged_port_reconnects_without_rfcomm_or_rebinding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The add-on's rd-usb-rfcomm-bridge ports: no kernel binding to read or rebind.
+    rec = Recorder(monkeypatch, "")
+    monkeypatch.setattr(rd_usb_watchdog, "rfcomm_show", lambda _index: pytest.fail("rfcomm show on a bridged port"))
+    bridged = {**CONFIG, "port": "/run/rd-usb/rfcomm0"}
+    rd = FakeRdUsb(tmp_path, bridged)
+    dog = Watchdog("http://127.0.0.1:1/", tmp_path, {0: MAC}, None, Backoff(10, 300), dev_dir="/run/rd-usb", settle=0)
+    dog.sleep = lambda _seconds: None
+    assert dog.round() is None
+    rd.connect()
+    assert dog.round() is None
+    rd.drop()
+    assert dog.round() == 10
+    assert rec.rebinds == []
+    assert rec.opens == [bridged]
+    # A deliberate close of the bridged port is honoured the same way.
+    rd.connect()
+    assert dog.round() is None
+    rd.close()
+    assert dog.round() is None
+    assert len(rec.opens) == 1
+
+
 @pytest.mark.parametrize("seen_connected", [True, False])
 def test_deliberate_close_never_reconnects(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, seen_connected: bool

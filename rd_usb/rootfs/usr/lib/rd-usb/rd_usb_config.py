@@ -24,9 +24,38 @@ from typing import Any
 logger = logging.getLogger("rd_usb_config")
 
 
+def missing_for_connect(config: dict[str, Any]) -> list[str]:
+    """Return the keys rd-usb's auto-connect needs but config lacks (empty: it can connect).
+
+    rd-usb's handle_auto_connect passes config.json to on_open, which indexes ``version``,
+    ``name`` and ``rate`` directly: a missing one raises KeyError at start and rd-usb dies.
+    ``<model> Serial`` and ``TC66C USB`` also need ``port``. A missing Bluetooth address is
+    handled by rd-usb itself (it logs and stays idle), so it is not checked here.
+    """
+    missing = [key for key in ("version", "name", "rate") if key not in config]
+    version = config.get("version")
+    if isinstance(version, str) and version.endswith(("Serial", "USB")) and not config.get("port"):
+        missing.append("port")
+    return missing
+
+
 def apply(config: dict[str, Any], *, auto_connect: bool | None, serial_timeout: int | None) -> dict[str, Any]:
-    """Return config with the requested settings; None leaves a setting as it is."""
+    """Return config with the requested settings; None leaves a setting as it is.
+
+    Auto-connect is forced off while no meter is stored completely (see missing_for_connect),
+    whatever was requested or saved, because rd-usb would crash at start.
+    """
     updated = dict(config)
+    setup_now = updated.get("setup")
+    saved_on = isinstance(setup_now, dict) and setup_now.get("auto_connect") == "yes"
+    missing = missing_for_connect(updated)
+    if missing and (auto_connect or (auto_connect is None and saved_on)):
+        logger.warning(
+            "Auto-connect stays off: no meter is saved yet (config.json lacks %s). "
+            "Connect once from rd-usb's page; auto-connect applies from the next start.",
+            ", ".join(missing),
+        )
+        auto_connect = False
     if auto_connect is not None:
         setup = updated.get("setup")
         setup = dict(setup) if isinstance(setup, dict) else {}
@@ -93,8 +122,6 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--auto-connect", type=parse_bool, default=None, help="true, false or keep")
     parser.add_argument("--serial-timeout", type=parse_timeout, default=None, help="seconds, or keep")
     args = parser.parse_args(argv)
-    if args.auto_connect is None and args.serial_timeout is None:
-        return 0
     path = args.data_dir / "config.json"
     try:
         config = load(path)
