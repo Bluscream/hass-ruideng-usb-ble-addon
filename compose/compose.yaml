@@ -1,0 +1,42 @@
+---
+# rd-usb with its own D-Bus + bluetoothd and mDNS advertising, the compose equivalent of
+# unraid/my-hass-ruideng-usb-ble.xml. Copy .env.example to .env next to this file and adjust.
+name: hass-ruideng-usb-ble
+
+services:
+  rd-usb:
+    # Upstream image; the launcher and advertiser come from this repository as read-only mounts,
+    # so nothing has to be built or pushed.
+    image: kolinger/rd-usb:latest
+    container_name: hass-ruideng-usb-ble
+    # Bluetooth classic RFCOMM sockets only work in the host network namespace, and mDNS needs
+    # the LAN's multicast.
+    network_mode: host
+    # Running bluetoothd needs raw HCI and mgmt access to the adapter; privileged also exposes
+    # USB serial devices for the TC66C. For hosts with their own BlueZ, see the volumes below.
+    privileged: true
+    entrypoint: ["/bin/bash", "/opt/hass-ruideng/start.sh"]
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      RD_PORT: ${RD_PORT:-5010}
+      RD_MDNS: ${RD_MDNS:-true}
+      RD_MDNS_NAME: ${RD_MDNS_NAME:-}
+      RD_BLUETOOTH: ${RD_BLUETOOTH:-true}
+      RD_ON_RECEIVE: ${RD_ON_RECEIVE:-}
+      RD_ON_RECEIVE_INTERVAL: ${RD_ON_RECEIVE_INTERVAL:-60}
+      RD_USB_VERSION: ${RD_USB_VERSION:-latest}
+      TZ: ${TZ:-Europe/Berlin}
+    volumes:
+      - ${RD_DATA_DIR:-./data}:/opt/rd-usb/data
+      - ../unraid/start.sh:/opt/hass-ruideng/start.sh:ro
+      - ../tools/rd-usb-mdns.py:/opt/hass-ruideng/rd-usb-mdns.py:ro
+      # Host already runs BlueZ (most desktop Linux, Raspberry Pi OS): set RD_BLUETOOTH=false and
+      # use the host's bluetoothd over its system bus instead of starting a second one.
+      # - /run/dbus:/run/dbus:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1:$${RD_PORT}/ || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3

@@ -5,7 +5,8 @@
 - First release: kolinger/rd-usb 1.24.2+d4ee89e (upstream image digest `sha256:e7b53b85…`)
   behind Home Assistant Ingress, using the host's BlueZ over D-Bus.
 - Discovery for the `ruideng_usb_meter` integration through the Supervisor, and over mDNS as
-  `_rd-usb._tcp` when the direct port is enabled.
+  `_rd-usb._tcp` when the direct port is enabled; the advertised address is the host's
+  default-route address.
 - Bluetooth classic (UM24C/UM25C/UM34C), BLE (TC66C) and USB serial (TC66C) access.
 - Optional MQTT publishing with Home Assistant device discovery.
 - Optional on-receive command and optional direct LAN port.

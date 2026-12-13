@@ -85,6 +85,22 @@ def lan_addresses(adapters: list[tuple[str, str]]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(picked))
 
 
+def primary_address() -> str | None:
+    """Return the source address of the default route, or None without one.
+
+    Interface names cannot tell a LAN bridge from a container bridge (Unraid's br0 versus a
+    custom-named Docker network), but the default route's source is the address the LAN uses.
+    Connecting a UDP socket picks that route without sending anything.
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(("192.0.2.1", 9))  # TEST-NET-1 (RFC 5737): routable, never answered
+        except OSError:
+            return None
+        address: str = probe.getsockname()[0]
+    return address
+
+
 def host_adapters() -> list[tuple[str, str]]:
     """List (interface, IPv4 address) pairs of this host."""
     return [
@@ -103,7 +119,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--address",
         action="append",
         default=[],
-        help="address to advertise; repeat for several (default: this host's LAN IPv4 addresses)",
+        help="address to advertise; repeat for several (default: the default route's source address)",
     )
     return parser.parse_args(argv)
 
@@ -111,7 +127,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 def main(argv: list[str]) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(name)s - %(message)s")
     args = parse_args(argv)
-    addresses = tuple(args.address) or lan_addresses(host_adapters())
+    primary = primary_address()
+    addresses = tuple(args.address) or ((primary,) if primary else lan_addresses(host_adapters()))
     if not addresses:
         logger.error("No LAN address found to advertise; pass --address.")
         return 1

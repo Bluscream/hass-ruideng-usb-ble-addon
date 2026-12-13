@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import ipaddress
 from pathlib import Path
 
 import pytest
 
-from rd_usb_mdns import SERVICE_TYPE, Advertisement, lan_addresses, normalize_path, parse_args
+from rd_usb_mdns import SERVICE_TYPE, Advertisement, lan_addresses, normalize_path, parse_args, primary_address
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -63,6 +64,11 @@ def test_lan_addresses_skip_unreachable_interfaces() -> None:
         ("eth0", "192.168.2.11"),
     ]
     assert lan_addresses(adapters) == ("192.168.2.11", "192.168.2.12")
+
+
+def test_primary_address_is_ipv4_or_none() -> None:
+    address = primary_address()
+    assert address is None or ipaddress.ip_address(address).version == 4
 
 
 def test_cli_defaults() -> None:
