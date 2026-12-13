@@ -141,9 +141,20 @@ fi
 if ((${#rfcomm_macs[@]} > 0)) && ! /usr/bin/rd-usb-rfcomm-bind "${rfcomm_macs[@]}"; then
     bashio::log.warning "Some rfcomm_bind entries could not be bound; see above."
 fi
+# "N MAC" for every position actually bound to its MAC; failed or foreign positions are left out.
+bound=()
+if ((${#rfcomm_macs[@]} > 0)); then
+    mapfile -t bound < <(/usr/bin/rd-usb-rfcomm-bind --bound "${rfcomm_macs[@]}")
+fi
 # Published as "meters" (mDNS TXT and Supervisor discovery): which meters this server holds, so
 # the integration can hand a meter over instead of fighting for its single RFCOMM link.
-meters="$(IFS=,; echo "${rfcomm_macs[*]^^}")"
+bound_macs=()
+watchdog_meters=()
+for entry in "${bound[@]}"; do
+    bound_macs+=("${entry#* }")
+    watchdog_meters+=(--meter "${entry%% *}=${entry#* }")
+done
+meters="$(IFS=,; echo "${bound_macs[*]}")"
 
 # A UM meter accepts one RFCOMM link. Unless autoconnect is on, rd-usb waits for someone to press
 # Connect (or for the integration to send "open") instead of grabbing the meter at start.
@@ -158,6 +169,21 @@ fi
 # rd-usb writes on-receive payload files into its working directory; keep them out of /data.
 cd /tmp
 
+# The trap is in place before any child starts, so a stop during start-up still stops them all
+# and releases the bindings.
+stopping=false
+nginx_pid=""
+rd_usb_pid=""
+helper_pids=()
+shutdown() {
+    local pids=("${helper_pids[@]}")
+    [[ -n "${nginx_pid}" ]] && pids+=("${nginx_pid}")
+    [[ -n "${rd_usb_pid}" ]] && pids+=("${rd_usb_pid}")
+    ((${#pids[@]} > 0)) && kill -TERM "${pids[@]}" 2>/dev/null
+    return 0
+}
+trap 'stopping=true; shutdown' TERM INT
+
 bashio::log.info "Starting nginx on ${ingress_ip}:${ingress_port} for Ingress."
 nginx -g 'daemon off;' &
 nginx_pid=$!
@@ -167,8 +193,8 @@ python /opt/rd-usb/web.py "${BACKEND_PORT}" --listen 127.0.0.1 --daemon \
     --data-dir "${DATA_DIR}" --prefix "${ingress_entry}" "${on_receive_args[@]}" &
 rd_usb_pid=$!
 
-# Helpers whose failure must not stop the add-on: the mDNS advertiser and the discovery sender.
-helper_pids=()
+# Helpers whose failure must not stop the add-on: the mDNS advertiser, the discovery sender and
+# the reconnect watchdog.
 if bashio::config.true 'mdns_advertise'; then
     if [[ -n "${direct_port:-}" ]]; then
         bashio::log.info "Advertising _rd-usb._tcp on port ${direct_port} over mDNS."
@@ -204,18 +230,25 @@ announce_discovery() {
 announce_discovery &
 helper_pids+=("$!")
 
-stopping=false
-shutdown() {
-    kill -TERM "${nginx_pid}" "${rd_usb_pid}" "${helper_pids[@]}" 2>/dev/null || true
-}
-trap 'stopping=true; shutdown' TERM INT
+# After a dropped RFCOMM link rd-usb gives up and stays disconnected; the watchdog asks it to
+# connect again, only while rd-usb's own auto-connect is on and only for meters bound above.
+if bashio::config.true 'autoconnect' && bashio::config.true 'reconnect_watchdog' \
+    && ((${#watchdog_meters[@]} > 0)); then
+    bashio::log.info "Starting the reconnect watchdog."
+    python /usr/lib/rd-usb/rd_usb_watchdog.py --url "http://127.0.0.1:${BACKEND_PORT}${ingress_entry}/" \
+        --data-dir "${DATA_DIR}" --bind-command /usr/bin/rd-usb-rfcomm-bind "${watchdog_meters[@]}" &
+    helper_pids+=("$!")
+fi
 
 # nginx or rd-usb ending on its own is fatal: exit non-zero so the Supervisor watchdog restarts
 # the add-on.
 set +e
 died=""
-wait -n -p died "${nginx_pid}" "${rd_usb_pid}"
-status=$?
+status=0
+if [[ "${stopping}" != true ]]; then
+    wait -n -p died "${nginx_pid}" "${rd_usb_pid}"
+    status=$?
+fi
 shutdown
 wait
 # rd-usb has closed its ports now. Release the bindings, so none is left stuck in

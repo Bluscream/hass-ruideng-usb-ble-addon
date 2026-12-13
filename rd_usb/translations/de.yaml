@@ -41,6 +41,12 @@ configuration:
       Standardmäßig aus: Ein UM-Messgerät nimmt nur eine Verbindung an, die ein anderes rd-usb oder
       der Direktmodus der Integration belegen könnte. Setzt bei jedem Start die rd-usb-Option
       "Connect automatically".
+  reconnect_watchdog:
+    name: Nach Verbindungsabbruch neu verbinden
+    description: >-
+      Solange "Beim Start verbinden" an ist, verbindet rd-usb neu, wenn die Bluetooth-Verbindung
+      zu einem gebundenen Messgerät abbricht (bindet /dev/rfcommN bei Bedarf neu), mit Wartezeiten
+      von 10 Sekunden bis 5 Minuten. Ohne "Beim Start verbinden" passiert nichts.
   serial_timeout:
     name: Serielles Zeitlimit
     description: >-

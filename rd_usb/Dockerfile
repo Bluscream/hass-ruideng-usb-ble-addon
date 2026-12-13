@@ -16,7 +16,8 @@ ARG DEBIAN_FRONTEND=noninteractive
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-# hadolint ignore=DL3008 # Debian package versions are pinned by the base image digest.
+# Debian package versions are pinned by the base image digest.
+# hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y --no-install-recommends jq nginx \
     && rm -rf /var/lib/apt/lists/* /etc/nginx/sites-enabled/default \

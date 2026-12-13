@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from rd_usb_config import apply, main, parse_bool, parse_timeout
+from rd_usb_config import apply, main, parse_bool, parse_timeout, save
 
 ROOT = Path(__file__).resolve().parent.parent
 NAS_CONFIG: dict[str, Any] = {
@@ -66,6 +66,14 @@ def test_main_keeps_a_broken_file_untouched(tmp_path: Path) -> None:
     (tmp_path / "config.json").write_text("{broken", encoding="utf-8")
     assert main(["--data-dir", str(tmp_path), "--auto-connect", "false"]) == 1
     assert (tmp_path / "config.json").read_text(encoding="utf-8") == "{broken"
+
+
+def test_save_removes_its_temp_file_when_dump_fails(tmp_path: Path) -> None:
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(TypeError):
+        save(tmp_path / "config.json", {"bad": object()})
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["config.json"]
+    assert (tmp_path / "config.json").read_text(encoding="utf-8") == "{}"
 
 
 def test_main_creates_missing_config(tmp_path: Path) -> None:

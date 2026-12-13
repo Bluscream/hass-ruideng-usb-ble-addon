@@ -23,6 +23,14 @@ jobs:
         with:
           path: ./rd_usb
 
+  hadolint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: rd_usb/Dockerfile
+
   yaml-shell-python:
     runs-on: ubuntu-latest
     steps:

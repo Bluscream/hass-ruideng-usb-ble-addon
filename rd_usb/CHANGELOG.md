@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.1
+
+- `reconnect_watchdog` (default on, acts only while `autoconnect` is on): after a dropped RFCOMM
+  link rd-usb stayed disconnected although the meter answered again; the add-on now rebinds a
+  closed `/dev/rfcommN` and asks rd-usb to connect, backing off from 10 s to 5 min.
+- `rfcomm_bind` only releases a `/dev/rfcommN` that is bound to its own configured address; a
+  node bound to another device is left alone and reported.
+- `meters` lists only the addresses that were actually bound.
+- A stop during start-up now stops every child and still releases the bindings.
+
 ## 0.1.0
 
 - First release: kolinger/rd-usb 1.24.2+d4ee89e (upstream image digest `sha256:e7b53b85…`)

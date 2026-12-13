@@ -1,6 +1,6 @@
 ---
 name: RD-USB (RuiDeng USB meters)
-version: "0.1.0"
+version: "0.1.1"
 slug: rd_usb
 description: >-
   Web GUI and logger for RuiDeng/RDTech UM24C, UM25C, UM34C (Bluetooth) and TC66C
@@ -63,6 +63,8 @@ options:
   rfcomm_bind: []
   # A UM meter takes one RFCOMM link: by default rd-usb does not grab it at start.
   autoconnect: false
+  # Only acts while autoconnect is on: reconnects rd-usb after a dropped RFCOMM link.
+  reconnect_watchdog: true
 schema:
   log_level: list(trace|debug|info|notice|warning|error|fatal)
   mqtt_enabled: bool
@@ -74,5 +76,6 @@ schema:
   rfcomm_bind:
     - match(^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$)
   autoconnect: bool
+  reconnect_watchdog: bool
   serial_timeout: int(1,120)?
   direct_port: port?

@@ -14,10 +14,21 @@ readonly ZEROCONF_VERSION=0.154.1
 port="${RD_PORT:-5010}"
 launcher_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 pids=()
+helper_pids=()
 declare -A service_names=()
 bluetoothd_pid=""
 
 log() { printf '%s - launcher - %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >&2; }
+
+# The trap is in place before any child starts, so a stop during start-up still stops them all
+# and releases the bindings.
+stopping=false
+shutdown() {
+    local all=("${pids[@]}" "${helper_pids[@]}")
+    ((${#all[@]} > 0)) && kill -TERM "${all[@]}" 2>/dev/null
+    return 0
+}
+trap 'stopping=true; shutdown' TERM INT
 
 # Starts "$@" in the background as a supervised service called $name.
 supervise() {
@@ -66,8 +77,19 @@ read -r -a rfcomm_macs <<< "${RD_RFCOMM_BIND:-}"
 if ((${#rfcomm_macs[@]} > 0)) && ! "${launcher_dir}/rd-usb-rfcomm-bind.sh" "${rfcomm_macs[@]}"; then
     log "Some RD_RFCOMM_BIND entries could not be bound; see above."
 fi
+# "N MAC" for every position actually bound to its MAC; failed or foreign positions are left out.
+bound=()
+if ((${#rfcomm_macs[@]} > 0)); then
+    mapfile -t bound < <("${launcher_dir}/rd-usb-rfcomm-bind.sh" --bound "${rfcomm_macs[@]}")
+fi
 # Published as TXT "meters": which meters this server holds, for the integration's handover.
-meters="$(IFS=,; echo "${rfcomm_macs[*]^^}")"
+bound_macs=()
+watchdog_meters=()
+for entry in "${bound[@]}"; do
+    bound_macs+=("${entry#* }")
+    watchdog_meters+=(--meter "${entry%% *}=${entry#* }")
+done
+meters="$(IFS=,; echo "${bound_macs[*]}")"
 
 # A UM meter accepts one RFCOMM link. RD_AUTOCONNECT=true/false sets rd-usb's "Connect
 # automatically" option before it starts; empty keeps whatever its setup page saved. Same for
@@ -85,7 +107,6 @@ fi
 cd "${DATA_DIR}"
 supervise rd-usb python /opt/rd-usb/web.py "${args[@]}"
 
-helper_pids=()
 start_mdns() {
     # zeroconf is not in the upstream image; install it once into the data volume, per Python
     # version so an image update with a newer Python does not load incompatible wheels.
@@ -93,8 +114,17 @@ start_mdns() {
     deps="${DATA_DIR}/.pydeps/py$(python -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')"
     if ! PYTHONPATH="${deps}" python -c "import zeroconf, sys; sys.exit(zeroconf.__version__ != '${ZEROCONF_VERSION}')" 2>/dev/null; then
         log "Installing zeroconf ${ZEROCONF_VERSION} into ${deps} for mDNS."
-        if ! pip install --quiet --disable-pip-version-check --root-user-action=ignore --upgrade \
-            --target "${deps}" "zeroconf==${ZEROCONF_VERSION}"; then
+        # pip runs in its own process group and is killed with this helper, so a stop does not
+        # wait for (or orphan) a running install and the bindings are released promptly.
+        local pip_pid status
+        setsid pip install --quiet --disable-pip-version-check --root-user-action=ignore --upgrade \
+            --target "${deps}" "zeroconf==${ZEROCONF_VERSION}" &
+        pip_pid=$!
+        trap 'kill -TERM -- "-${pip_pid}" 2>/dev/null; exit 143' TERM INT
+        wait "${pip_pid}"
+        status=$?
+        trap - TERM INT
+        if ((status != 0)); then
             log "Could not install zeroconf; rd-usb runs without mDNS advertising."
             return
         fi
@@ -108,12 +138,20 @@ if [[ "${RD_MDNS:-true}" == true ]]; then
     helper_pids+=("$!")
 fi
 
-stopping=false
-shutdown() { kill -TERM "${pids[@]}" "${helper_pids[@]}" 2>/dev/null || true; }
-trap 'stopping=true; shutdown' TERM INT
+# After a dropped RFCOMM link rd-usb gives up and stays disconnected; the watchdog asks it to
+# connect again. It follows rd-usb's saved "Connect automatically" option at runtime (so an empty
+# RD_AUTOCONNECT keeps the setup page in charge), and only for meters bound above.
+if [[ "${RD_RECONNECT:-true}" == true && "${RD_AUTOCONNECT:-}" != false ]] && ((${#watchdog_meters[@]} > 0)); then
+    watchdog_host="${RD_LISTEN:-0.0.0.0}"
+    [[ "${watchdog_host}" == 0.0.0.0 ]] && watchdog_host=127.0.0.1
+    log "Starting the reconnect watchdog."
+    python "${launcher_dir}/rd-usb-watchdog.py" --url "http://${watchdog_host}:${port}/" --data-dir "${DATA_DIR}" \
+        --bind-command "${launcher_dir}/rd-usb-rfcomm-bind.sh" "${watchdog_meters[@]}" &
+    helper_pids+=("$!")
+fi
 
 set +e
-while true; do
+while [[ "${stopping}" != true ]]; do
     died=""
     wait -n -p died "${pids[@]}"
     status=$?

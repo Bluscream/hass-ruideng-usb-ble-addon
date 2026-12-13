@@ -53,7 +53,12 @@ def save(path: Path, config: dict[str, Any]) -> None:
     """Write atomically, in rd-usb's own layout (indent=True), so a crash never truncates it."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as tmp:
-        json.dump(config, tmp, indent=True)
+        try:
+            json.dump(config, tmp, indent=True)
+        except BaseException:
+            tmp.close()
+            Path(tmp.name).unlink(missing_ok=True)
+            raise
     Path(tmp.name).replace(path)
 
 
