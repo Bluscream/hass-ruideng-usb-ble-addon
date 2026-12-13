@@ -26,9 +26,14 @@ import socket
 import sys
 import threading
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import ifaddr
+from zeroconf import Error as ZeroconfError
 from zeroconf import ServiceInfo, Zeroconf
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 SERVICE_TYPE = "_rd-usb._tcp.local."
 # Container bridges, VPN tunnels and the Home Assistant internal network are unreachable for
@@ -124,36 +129,72 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def retry_delays(first: float = 2.0, cap: float = 60.0) -> Iterator[float]:
+    """Yield doubling waits between attempts, capped, forever."""
+    delay = first
+    while True:
+        yield delay
+        delay = min(delay * 2, cap)
+
+
+def resolve_addresses(explicit: list[str]) -> tuple[str, ...]:
+    if explicit:
+        return tuple(explicit)
+    primary = primary_address()
+    return (primary,) if primary else lan_addresses(host_adapters())
+
+
+def register(advertisement: Advertisement) -> tuple[Zeroconf, ServiceInfo]:
+    """Register the service, answering only on the advertised addresses' interfaces."""
+    # Binding only these keeps the responder off container and Supervisor bridges.
+    zeroconf = Zeroconf(interfaces=list(advertisement.addresses))
+    info = advertisement.service_info()
+    try:
+        # A second server with the same name on the network gets a numbered name instead.
+        zeroconf.register_service(info, allow_name_change=True)
+    except BaseException:
+        zeroconf.close()
+        raise
+    return zeroconf, info
+
+
 def main(argv: list[str]) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(name)s - %(message)s")
     args = parse_args(argv)
-    primary = primary_address()
-    addresses = tuple(args.address) or ((primary,) if primary else lan_addresses(host_adapters()))
-    if not addresses:
-        logger.error("No LAN address found to advertise; pass --address.")
-        return 1
-
-    advertisement = Advertisement(
-        name=args.name,
-        port=args.port,
-        path=normalize_path(args.path),
-        ingress=args.ingress,
-        version=args.version,
-        addresses=addresses,
-    )
     stop = threading.Event()
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, lambda *_: stop.set())
 
-    zeroconf = Zeroconf()
-    info = advertisement.service_info()
-    # A second server with the same name on the network gets a numbered name instead of failing.
-    zeroconf.register_service(info, allow_name_change=True)
+    # At boot the network may not be up yet, and nothing in a container signals when it is, so
+    # this retries with a growing delay instead of giving up.
+    delays = retry_delays()
+    while not stop.is_set():
+        addresses = resolve_addresses(args.address)
+        if addresses:
+            advertisement = Advertisement(
+                name=args.name,
+                port=args.port,
+                path=normalize_path(args.path),
+                ingress=args.ingress,
+                version=args.version,
+                addresses=addresses,
+            )
+            try:
+                zeroconf, info = register(advertisement)
+                break
+            except (OSError, ZeroconfError) as err:
+                logger.warning("Could not advertise yet (%s).", err)
+        else:
+            logger.warning("No LAN address to advertise yet.")
+        stop.wait(next(delays))
+    else:
+        return 0
+
     try:
         logger.info(
             "Advertising %r on %s port %d with %s.",
-            advertisement.name,
-            ", ".join(addresses),
+            info.name,
+            ", ".join(advertisement.addresses),
             advertisement.port,
             advertisement.properties(),
         )

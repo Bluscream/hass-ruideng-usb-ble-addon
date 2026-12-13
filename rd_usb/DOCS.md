@@ -23,7 +23,8 @@ Raspberry Pi.
 
 The add-on uses the host's Bluetooth stack (BlueZ, over D-Bus) instead of running its own. It
 needs host networking because Bluetooth classic sockets only work in the host's network
-namespace, and the `NET_ADMIN` and `NET_RAW` capabilities for the device scan.
+namespace. It requests no extra Linux capabilities: the Bluetooth classic device scan and RFCOMM
+connections need none, and adapter power and pairing stay with the host's `bluetoothd`.
 
 Home Assistant's own Bluetooth integration uses the same adapters. Pair nothing by hand: the UM
 meters accept RFCOMM connections without pairing (PIN `1234` if asked). If the TC66C BLE scan
@@ -47,7 +48,7 @@ it in while the add-on was running and it does not show up.
 | `mqtt_topic_prefix` | `rd_usb` | State topics are `<prefix>/<meter>/state`. |
 | `mqtt_discovery_prefix` | `homeassistant` | Must match the MQTT integration's discovery prefix. |
 | `on_receive_interval` | `10` | Seconds between MQTT updates and on-receive command calls. |
-| `on_receive_command` | *(empty)* | Shell command run with the path of a JSON file of new readings as its last argument. |
+| `on_receive_command` | *(empty)* | Script path or bash command run with the path of a JSON file of new readings; see below. |
 | `mdns_advertise` | `true` | Announce `direct_port` on the network as `_rd-usb._tcp`. Needs `direct_port`. |
 | `direct_port` | *(empty)* | Also serve the interface on this port on your network. **No login.** |
 
@@ -69,9 +70,13 @@ two ways:
 With an MQTT broker (for example the Mosquitto add-on) installed, the meter appears under
 **Settings → Devices** as `<model> (<address>)` with voltage, current, power, temperature,
 resistance, data line voltages, accumulated charge (mAh) and energy (mWh), accumulated time and
-charging mode, depending on what the model reports. The sensors become unavailable when no
+charging mode. Values a model does not report stay *unknown*. If the broker requires TLS, the
+add-on verifies its certificate against the system CA store. The sensors become unavailable when no
 reading arrives for three report intervals (at least a minute), for example while rd-usb is
 disconnected.
+
+The discovery message is retained on the broker. After uninstalling the add-on, delete the
+device under **Settings → Devices** (MQTT) so it does not come back.
 
 Readings are only sent while rd-usb is connected to the meter. Set **Connect automatically** to
 *Yes* on rd-usb's Setup page so it reconnects after the add-on restarts.
@@ -79,20 +84,37 @@ Readings are only sent while rd-usb is connected to the meter. Set **Connect aut
 ### On-receive command
 
 Put a script in the add-on's configuration folder (`/addon_configs/<slug>_rd_usb/` on the
-host, `/config` inside the add-on) and set `on_receive_command` to, for example,
-`/config/on-receive.sh`. It receives the path of a JSON file with all readings since its last
-call. The add-on deletes the file afterwards, so copy what you need.
+host, `/config` inside the add-on) and make it executable. The path of a JSON file with all
+readings since the last call reaches it in one of two ways:
+
+- `on_receive_command` is just an executable path, such as `/config/on-receive.sh`: the file
+  path is its only argument.
+- Anything else runs as a bash command line, with the file path in `"$1"` and in
+  `$RD_USB_PAYLOAD`, for example `python3 /config/forward.py "$1"`. Nothing is appended to
+  the command, so reference the path yourself.
+
+The add-on deletes the file afterwards, so copy what you need. The command does not see the
+MQTT broker credentials.
 
 ### Direct access
 
-`direct_port` serves the same interface at `http://<home-assistant>:<port>/`. Anyone on your
-network can then control the meter connection and delete data. Leave it empty unless you need
-it.
+`direct_port` serves the same interface at `http://<home-assistant>:<port>/`. It listens on
+every interface of the host, VPN interfaces such as Tailscale or ZeroTier included, and rd-usb
+accepts cross-origin requests from any site (CORS `*`). Anyone who reaches the port can control
+the meter connection and delete data. Leave it empty unless you need it. It cannot be 45010,
+which the add-on uses itself.
+
+## Restarts
+
+Turn on **Watchdog** on the add-on's Info page to have the Supervisor restart it when rd-usb or
+nginx stops. Without it, a crashed add-on stays stopped.
 
 ## Data
 
 Settings and the measurement database live in the add-on's `/data/rd-usb` and are part of Home
-Assistant backups.
+Assistant backups. Because rd-usb writes its database continuously, the add-on is stopped
+during a backup (a cold backup) and started again afterwards; logging pauses for that time.
+Temporary import files and rd-usb's error log are left out.
 
 ## Support
 

@@ -39,21 +39,29 @@ cd "${DATA_DIR}"
 python /opt/rd-usb/web.py "${args[@]}" &
 pids+=("$!")
 
-if [[ "${RD_MDNS:-true}" == true ]]; then
+helper_pids=()
+start_mdns() {
     # zeroconf is not in the upstream image; install it once into the data volume.
-    deps="${DATA_DIR}/.pydeps"
+    local deps="${DATA_DIR}/.pydeps"
     if ! PYTHONPATH="${deps}" python -c 'import zeroconf' 2>/dev/null; then
         log "Installing zeroconf ${ZEROCONF_VERSION} into ${deps} for mDNS."
-        pip install --quiet --disable-pip-version-check --root-user-action=ignore \
-            --target "${deps}" "zeroconf==${ZEROCONF_VERSION}"
+        if ! pip install --quiet --disable-pip-version-check --root-user-action=ignore \
+            --target "${deps}" "zeroconf==${ZEROCONF_VERSION}"; then
+            log "Could not install zeroconf; rd-usb runs without mDNS advertising."
+            return
+        fi
     fi
-    PYTHONPATH="${deps}" python "${launcher_dir}/rd-usb-mdns.py" --port "${port}" --path / \
-        --version "${RD_USB_VERSION:-latest}" --name "${RD_MDNS_NAME:-rd-usb on $(hostname)}" &
-    pids+=("$!")
+    exec env PYTHONPATH="${deps}" python "${launcher_dir}/rd-usb-mdns.py" --port "${port}" --path / \
+        --version "${RD_USB_VERSION:-latest}" --name "${RD_MDNS_NAME:-rd-usb on $(hostname)}"
+}
+if [[ "${RD_MDNS:-true}" == true ]]; then
+    # Best effort and outside the fatal wait set: mDNS failing must not stop rd-usb.
+    start_mdns &
+    helper_pids+=("$!")
 fi
 
 stopping=false
-shutdown() { kill -TERM "${pids[@]}" 2>/dev/null || true; }
+shutdown() { kill -TERM "${pids[@]}" "${helper_pids[@]}" 2>/dev/null || true; }
 trap 'stopping=true; shutdown' TERM INT
 
 set +e

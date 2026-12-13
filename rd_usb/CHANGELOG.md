@@ -10,3 +10,4 @@
 - Bluetooth classic (UM24C/UM25C/UM34C), BLE (TC66C) and USB serial (TC66C) access.
 - Optional MQTT publishing with Home Assistant device discovery.
 - Optional on-receive command and optional direct LAN port.
+- No extra Linux capabilities and no `usb` mapping; cold backups; Watchdog health check.

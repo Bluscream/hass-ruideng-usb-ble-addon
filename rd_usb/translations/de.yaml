@@ -25,8 +25,9 @@ configuration:
   on_receive_command:
     name: On-Receive-Befehl
     description: >-
-      Optionaler Shell-Befehl, der mit dem Pfad einer JSON-Datei mit neuen Messwerten als letztem
-      Argument ausgeführt wird, zum Beispiel /config/on-receive.sh. Läuft nach der MQTT-Aktualisierung.
+      Optionales Programm wie /config/on-receive.sh, das den Pfad einer JSON-Datei mit neuen
+      Messwerten als Argument erhält, oder eine Bash-Befehlszeile, die diesen Pfad in "$1"
+      findet. Läuft nach der MQTT-Aktualisierung.
   mdns_advertise:
     name: Per mDNS ankündigen
     description: >-
@@ -36,5 +37,6 @@ configuration:
   direct_port:
     name: Port für Direktzugriff
     description: >-
-      Optionaler Port, über den die Weboberfläche zusätzlich im lokalen Netz erreichbar ist, ohne
-      Home-Assistant-Anmeldung. Leer lassen, um nur Ingress zu nutzen.
+      Optionaler Port, über den die Weboberfläche zusätzlich auf allen Netzwerkschnittstellen
+      (auch VPNs) erreichbar ist, ohne Home-Assistant-Anmeldung. Leer lassen, um nur Ingress zu
+      nutzen. Darf nicht 45010 sein.

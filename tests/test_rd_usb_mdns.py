@@ -3,11 +3,21 @@
 from __future__ import annotations
 
 import ipaddress
+from itertools import islice
 from pathlib import Path
 
 import pytest
 
-from rd_usb_mdns import SERVICE_TYPE, Advertisement, lan_addresses, normalize_path, parse_args, primary_address
+from rd_usb_mdns import (
+    SERVICE_TYPE,
+    Advertisement,
+    lan_addresses,
+    normalize_path,
+    parse_args,
+    primary_address,
+    resolve_addresses,
+    retry_delays,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -64,6 +74,16 @@ def test_lan_addresses_skip_unreachable_interfaces() -> None:
         ("eth0", "192.168.2.11"),
     ]
     assert lan_addresses(adapters) == ("192.168.2.11", "192.168.2.12")
+
+
+def test_retry_delays_double_up_to_the_cap() -> None:
+    # Regression: the advertiser used to exit (and take the add-on down) when it found no address
+    # at boot; it now keeps retrying with these waits.
+    assert list(islice(retry_delays(2.0, 60.0), 7)) == [2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0]
+
+
+def test_explicit_addresses_win() -> None:
+    assert resolve_addresses(["10.0.0.5", "10.0.0.6"]) == ("10.0.0.5", "10.0.0.6")
 
 
 def test_primary_address_is_ipv4_or_none() -> None:

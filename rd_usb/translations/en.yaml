@@ -22,8 +22,9 @@ configuration:
   on_receive_command:
     name: On-receive command
     description: >-
-      Optional shell command run with the path of a JSON file of new readings as its last
-      argument, for example /config/on-receive.sh. Runs after the MQTT update.
+      Optional executable such as /config/on-receive.sh, which gets the path of a JSON file of
+      new readings as its argument, or a bash command line that finds that path in "$1".
+      Runs after the MQTT update.
   mdns_advertise:
     name: Advertise over mDNS
     description: >-
@@ -32,5 +33,5 @@ configuration:
   direct_port:
     name: Direct access port
     description: >-
-      Optional port to also serve the web interface on the local network, without Home
-      Assistant login. Leave empty to use Ingress only.
+      Optional port to also serve the web interface on every network interface (VPNs included),
+      without Home Assistant login. Leave empty to use Ingress only. Cannot be 45010.

@@ -3,23 +3,37 @@
 rd-usb calls its on-receive hook with a JSON file holding a list of buffered measurements.
 Only the newest one is published: Home Assistant sensors hold a current value, and rd-usb keeps
 the full history in its own database.
+
+The retained discovery message is only sent when it changed since the last one this add-on run
+sent (tracked in a file under /tmp, which starts empty with every add-on start).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import re
+import ssl
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import paho.mqtt.publish as mqtt_publish
 
+if TYPE_CHECKING:
+    from paho.mqtt.publish import AuthParameter
+
 logger = logging.getLogger("rd_usb_mqtt")
 
-ORIGIN = {"name": "rd-usb add-on", "url": "https://github.com/Bluscream/hass-ruideng-usb-ble-addon"}
+# Full key names only: "url" is merely the abbreviation of "support_url" and is rejected here.
+ORIGIN = {"name": "rd-usb add-on", "support_url": "https://github.com/Bluscream/hass-ruideng-usb-ble-addon"}
+# Root keys Home Assistant's device discovery schema accepts that this module uses; everything
+# else (expire_after included) belongs in the components.
+DISCOVERY_ROOT_KEYS = frozenset({"device", "origin", "components", "state_topic"})
+DEFAULT_DISCOVERY_STATE = Path("/tmp/rd-usb-mqtt-discovery.sha256")  # noqa: S108 # meant to reset per run
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +85,7 @@ class Settings:
     port: int
     username: str | None
     password: str | None
+    use_tls: bool
     topic_prefix: str
     discovery_prefix: str
     expire_after: int
@@ -98,19 +113,26 @@ def read_meter(config_file: Path) -> Meter:
     return Meter(model=model, address=str(address or "default"))
 
 
-def build_messages(measurement: dict[str, object], meter: Meter, settings: Settings) -> list[Message]:
-    """Build the retained discovery message and the state message for one measurement."""
+def state_topic(meter: Meter, settings: Settings) -> str:
+    return f"{settings.topic_prefix}/{meter.object_id}/state"
+
+
+def build_discovery(meter: Meter, settings: Settings) -> Message:
+    """Build the retained device discovery message.
+
+    Every field gets a component, whether or not this model reports it, so the entity set stays
+    the same from one message to the next; a field the model lacks reads as unknown, because a
+    JSON null renders as "None", which MQTT sensors treat as no value.
+    """
     object_id = meter.object_id
-    state_topic = f"{settings.topic_prefix}/{object_id}/state"
     components: dict[str, dict[str, object]] = {}
     for field in FIELDS:
-        if measurement.get(field.key) is None:
-            continue
         component: dict[str, object] = {
             "platform": "sensor",
             "name": field.name,
             "unique_id": f"rd_usb_{object_id}_{field.key}",
             "value_template": f"{{{{ value_json.{field.key} }}}}",
+            "expire_after": settings.expire_after,
         }
         optional = {
             "unit_of_measurement": field.unit,
@@ -129,15 +151,26 @@ def build_messages(measurement: dict[str, object], meter: Meter, settings: Setti
             "model": meter.model,
         },
         "origin": ORIGIN,
-        "state_topic": state_topic,
-        "expire_after": settings.expire_after,
+        "state_topic": state_topic(meter, settings),
         "components": components,
     }
+    topic = f"{settings.discovery_prefix}/device/rd_usb_{object_id}/config"
+    return Message(topic, json.dumps(discovery, sort_keys=True), retain=True)
+
+
+def build_state(measurement: dict[str, object], meter: Meter, settings: Settings) -> Message:
+    """Build the state message; every field is present, null where the model reports none."""
     state = {field.key: measurement.get(field.key) for field in FIELDS}
-    return [
-        Message(f"{settings.discovery_prefix}/device/rd_usb_{object_id}/config", json.dumps(discovery), retain=True),
-        Message(state_topic, json.dumps(state), retain=False),
-    ]
+    return Message(state_topic(meter, settings), json.dumps(state), retain=False)
+
+
+def digest(message: Message) -> str:
+    return hashlib.sha256(f"{message.topic}\n{message.payload}".encode()).hexdigest()
+
+
+def discovery_is_current(message: Message, state_file: Path) -> bool:
+    """Tell whether this exact discovery message was already sent during this add-on run."""
+    return state_file.is_file() and state_file.read_text(encoding="utf-8") == digest(message)
 
 
 def settings_from_env(env: dict[str, str]) -> Settings:
@@ -147,10 +180,28 @@ def settings_from_env(env: dict[str, str]) -> Settings:
         port=int(env["RD_USB_MQTT_PORT"]),
         username=env.get("RD_USB_MQTT_USERNAME") or None,
         password=env.get("RD_USB_MQTT_PASSWORD") or None,
+        use_tls=env.get("RD_USB_MQTT_SSL", "false").lower() == "true",
         topic_prefix=env.get("RD_USB_MQTT_TOPIC_PREFIX", "rd_usb"),
         discovery_prefix=env.get("RD_USB_MQTT_DISCOVERY_PREFIX", "homeassistant"),
         # Three missed reports mark the sensors unavailable, but never sooner than a minute.
         expire_after=max(interval * 3, 60),
+    )
+
+
+def publish(messages: list[Message], settings: Settings) -> None:
+    auth: AuthParameter | None = None
+    if settings.username:
+        auth = {"username": settings.username}
+        if settings.password:
+            auth["password"] = settings.password
+    mqtt_publish.multiple(
+        [{"topic": m.topic, "payload": m.payload, "retain": m.retain} for m in messages],
+        hostname=settings.host,
+        port=settings.port,
+        auth=auth,
+        # Verify the broker against the system CA bundle.
+        tls={"ca_certs": ssl.get_default_verify_paths().openssl_cafile} if settings.use_tls else None,
+        client_id="",
     )
 
 
@@ -167,16 +218,14 @@ def main(argv: list[str]) -> int:
 
     settings = settings_from_env(dict(os.environ))
     meter = read_meter(Path(os.environ.get("RD_USB_DATA_DIR", "/data/rd-usb")) / "config.json")
-    messages = build_messages(measurements[-1], meter, settings)
-    auth = {"username": settings.username, "password": settings.password} if settings.username else None
-    mqtt_publish.multiple(
-        [{"topic": m.topic, "payload": m.payload, "retain": m.retain} for m in messages],
-        hostname=settings.host,
-        port=settings.port,
-        auth=auth,  # type: ignore[arg-type] # paho's AuthParameter TypedDict marks password NotRequired; a str | None value is accepted at runtime.
-        client_id="",
-    )
-    logger.info("Published a measurement for %s to %s.", meter.model, messages[1].topic)
+    state_file = Path(os.environ.get("RD_USB_MQTT_DISCOVERY_STATE", str(DEFAULT_DISCOVERY_STATE)))
+    discovery = build_discovery(meter, settings)
+    state = build_state(measurements[-1], meter, settings)
+    send_discovery = not discovery_is_current(discovery, state_file)
+    publish([discovery, state] if send_discovery else [state], settings)
+    if send_discovery:
+        state_file.write_text(digest(discovery), encoding="utf-8")
+    logger.info("Published a measurement for %s to %s.", meter.model, state.topic)
     return 0
 
 

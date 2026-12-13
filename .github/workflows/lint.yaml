@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: frenck/action-app-linter@v2.9.0
+      - uses: frenck/action-app-linter@v2.21.3
         with:
           path: ./rd_usb
 
