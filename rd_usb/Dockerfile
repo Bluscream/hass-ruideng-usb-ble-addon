@@ -33,7 +33,7 @@ COPY rootfs /
 
 # With the Watchdog toggle on, the Supervisor restarts the add-on when this fails or the run
 # script exits (it does when rd-usb or nginx dies). rd-usb answers "/" itself (its --prefix
-# fallback), so this checks rd-usb rather than nginx. 45010 is BACKEND_PORT in rd-usb-run.
+# fallback) behind nginx, so this checks both. 45010 is DISCOVERY_PORT in rd-usb-run.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
     CMD ["curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:45010/"]
 RUN chmod a+x /usr/bin/rd-usb-run /usr/bin/rd-usb-on-receive /usr/bin/rd-usb-mqtt

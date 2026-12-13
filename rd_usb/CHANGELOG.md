@@ -14,9 +14,20 @@
 - Dropped the `NET_ADMIN` capability and the `/dev/rfcomm0`–`3` device entries; the four-meter
   limit is gone. The reconnect watchdog works on the bridged ports (no rebinding needed).
 - Fix: the Home Assistant discovery announced the Ingress path, which answers 403 to anything but
-  the Supervisor. The add-on now serves rd-usb without that path on port 45010 of its internal
-  address (Home Assistant's internal network and loopback only) and announces `path: "/"` with
-  `meters` as a list of the meters that got a port.
+  the Supervisor. nginx now serves rd-usb without that path on port 45010 (loopback and the
+  add-on's internal address), admitting only the host's own addresses, loopback and Home
+  Assistant's internal network, and the add-on announces `host: 127.0.0.1`, `path: "/"` and
+  `meters` as a list of the meters that got a port. rd-usb itself moved to loopback port 45011.
+- MQTT: devices are named `<model> <MAC>` (also for bridged ports) with entity ids
+  `sensor.rd_usb_<model>_<mac>_<value>`; the retained 0.1.x discovery named after the port or
+  the colon-separated MAC is cleared, so that old device disappears. **Unique ids change once:**
+  entity history and customisations of the old entities do not carry over.
+- MQTT: "Data plus voltage" and "Data minus voltage" have distinct names; both used to become
+  `data_voltage`/`data_voltage_2`, in whichever order Home Assistant created them (values were
+  right, the ids were ambiguous).
+- MQTT: entities whose value changes all the time (voltage, current, power, resistance,
+  temperature, data lines, accumulated charge/energy/time) are disabled by default; charging
+  mode stays enabled.
 
 ## 0.1.1
 

@@ -47,6 +47,9 @@ class Field:
     device_class: str | None = None
     state_class: str | None = "measurement"
     precision: int | None = None
+    # Owner rule: entities whose value changes on its own all the time start disabled; the user
+    # enables the ones they want recorded. Only rarely changing ones are enabled by default.
+    enabled: bool = False
 
 
 FIELDS: tuple[Field, ...] = (
@@ -55,27 +58,61 @@ FIELDS: tuple[Field, ...] = (
     Field("power", "Power", "W", "power", precision=3),
     Field("temperature", "Temperature", "°C", "temperature", precision=0),
     Field("resistance", "Resistance", "Ω", None, precision=1),
-    Field("data_plus", "Data+ voltage", "V", "voltage", precision=2),
-    Field("data_minus", "Data- voltage", "V", "voltage", precision=2),
+    # Distinct names: "Data+ voltage" and "Data- voltage" both slugify to data_voltage.
+    Field("data_plus", "Data plus voltage", "V", "voltage", precision=2),
+    Field("data_minus", "Data minus voltage", "V", "voltage", precision=2),
     Field("accumulated_current", "Accumulated charge", "mAh", None, "total_increasing", 0),
     Field("accumulated_power", "Accumulated energy", "mWh", "energy", "total_increasing", 0),
     Field("accumulated_time", "Accumulated time", "s", "duration", "total_increasing", 0),
-    Field("mode_name", "Charging mode", None, None, None),
+    Field("mode_name", "Charging mode", None, None, None, enabled=True),
 )
+
+_MAC = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
+_CONNECTION_SUFFIX = re.compile(r"[\s_-]*(Serial|USB)$")
+
+
+def _slug(raw: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", raw.lower()).strip("_")
 
 
 @dataclass(frozen=True, slots=True)
 class Meter:
-    """The meter rd-usb is configured for, read from its config.json."""
+    """The meter rd-usb is configured for, read from its config.json.
+
+    ``address`` is what rd-usb stores (a MAC, or a serial port); ``mac`` is the meter's Bluetooth
+    address when known, also for a serial port the add-on bridges to it.
+    """
 
     model: str
     address: str
+    mac: str | None = None
+
+    @property
+    def base_model(self) -> str:
+        """The model without rd-usb's connection suffix ("UM34C Serial" -> "UM34C")."""
+        return _CONNECTION_SUFFIX.sub("", self.model) or self.model
 
     @property
     def object_id(self) -> str:
-        """Identifier safe for MQTT topics and Home Assistant unique ids."""
-        raw = f"{self.model}_{self.address}".lower()
-        return re.sub(r"[^a-z0-9]+", "_", raw).strip("_")
+        """Identifier safe for MQTT topics and Home Assistant unique ids.
+
+        Model plus MAC (``um34c_0016a6001ce3``) when the MAC is known, so it survives a port change.
+        """
+        if self.mac:
+            return _slug(f"{self.base_model}_{self.mac.replace(':', '')}")
+        return self.legacy_object_id
+
+    @property
+    def legacy_object_id(self) -> str:
+        """The 0.1.x identifier: model and stored address (a port for serial models)."""
+        return _slug(f"{self.model}_{self.address}")
+
+    @property
+    def display_name(self) -> str:
+        """Device name: ``UM34C 00:16:A6:00:1C:E3``, or model and port without a MAC."""
+        if self.mac:
+            return f"{self.base_model} {self.mac}"
+        return f"{self.model} ({self.address})"
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,7 +138,13 @@ class Message:
     retain: bool
 
 
-def read_meter(config_file: Path) -> Meter:
+def parse_port_macs(value: str) -> dict[str, str]:
+    """Parse ``PORT=MAC,PORT=MAC`` (the add-on's bridged rfcomm_bind ports)."""
+    pairs = (item.rpartition("=") for item in value.split(",") if "=" in item)
+    return {port.strip(): mac.strip().upper() for port, _, mac in pairs if _MAC.match(mac.strip().upper())}
+
+
+def read_meter(config_file: Path, port_macs: dict[str, str] | None = None) -> Meter:
     """Identify the meter from rd-usb's settings; the address key depends on the connection."""
     config = json.loads(config_file.read_text(encoding="utf-8"))
     model = str(config.get("version") or "unknown")
@@ -111,7 +154,9 @@ def read_meter(config_file: Path) -> Meter:
         address = config.get("port")
     else:
         address = config.get("rfcomm_address")
-    return Meter(model=model, address=str(address or "default"))
+    text = str(address or "default")
+    mac = (port_macs or {}).get(text) or (text.upper() if _MAC.match(text.upper()) else None)
+    return Meter(model=model, address=text, mac=mac)
 
 
 def state_topic(meter: Meter, settings: Settings) -> str:
@@ -132,6 +177,10 @@ def build_discovery(meter: Meter, settings: Settings) -> Message:
             "platform": "sensor",
             "name": field.name,
             "unique_id": f"rd_usb_{object_id}_{field.key}",
+            # Fixed entity ids: derived from the names, two fields could collide or depend on
+            # the order Home Assistant creates them in.
+            "default_entity_id": f"sensor.rd_usb_{object_id}_{field.key}",
+            "enabled_by_default": field.enabled,
             "value_template": f"{{{{ value_json.{field.key} }}}}",
             "expire_after": settings.expire_after,
         }
@@ -147,16 +196,26 @@ def build_discovery(meter: Meter, settings: Settings) -> Message:
     discovery = {
         "device": {
             "identifiers": [f"rd_usb_{object_id}"],
-            "name": f"{meter.model} ({meter.address})",
+            "name": meter.display_name,
             "manufacturer": "RuiDeng / RDTech",
-            "model": meter.model,
+            "model": meter.base_model,
         },
         "origin": ORIGIN,
         "state_topic": state_topic(meter, settings),
         "components": components,
     }
-    topic = f"{settings.discovery_prefix}/device/rd_usb_{object_id}/config"
-    return Message(topic, json.dumps(discovery, sort_keys=True), retain=True)
+    return Message(discovery_topic(object_id, settings), json.dumps(discovery, sort_keys=True), retain=True)
+
+
+def discovery_topic(object_id: str, settings: Settings) -> str:
+    return f"{settings.discovery_prefix}/device/rd_usb_{object_id}/config"
+
+
+def legacy_cleanup(meter: Meter, settings: Settings) -> list[Message]:
+    """Clear the retained 0.1.x discovery when the identifier changed, removing that device."""
+    if meter.legacy_object_id == meter.object_id:
+        return []
+    return [Message(discovery_topic(meter.legacy_object_id, settings), "", retain=True)]
 
 
 def build_state(measurement: dict[str, object], meter: Meter, settings: Settings) -> Message:
@@ -218,12 +277,16 @@ def main(argv: list[str]) -> int:
         return 0
 
     settings = settings_from_env(dict(os.environ))
-    meter = read_meter(Path(os.environ.get("RD_USB_DATA_DIR", "/data/rd-usb")) / "config.json")
+    meter = read_meter(
+        Path(os.environ.get("RD_USB_DATA_DIR", "/data/rd-usb")) / "config.json",
+        parse_port_macs(os.environ.get("RD_USB_PORT_MACS", "")),
+    )
     state_file = Path(os.environ.get("RD_USB_MQTT_DISCOVERY_STATE", str(DEFAULT_DISCOVERY_STATE)))
     discovery = build_discovery(meter, settings)
     state = build_state(measurements[-1], meter, settings)
     send_discovery = not discovery_is_current(discovery, state_file)
-    publish([discovery, state] if send_discovery else [state], settings)
+    messages = [*legacy_cleanup(meter, settings), discovery, state] if send_discovery else [state]
+    publish(messages, settings)
     if send_discovery:
         state_file.write_text(digest(discovery), encoding="utf-8")
     logger.info("Published a measurement for %s to %s.", meter.model, state.topic)

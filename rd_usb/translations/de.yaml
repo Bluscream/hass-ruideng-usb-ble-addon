@@ -66,4 +66,4 @@ configuration:
     description: >-
       Optionaler Port, über den die Weboberfläche zusätzlich auf allen Netzwerkschnittstellen
       (auch VPNs) erreichbar ist, ohne Home-Assistant-Anmeldung. Leer lassen, um nur Ingress zu
-      nutzen. Darf nicht 45010 sein.
+      nutzen. Darf nicht 45010 oder 45011 sein.

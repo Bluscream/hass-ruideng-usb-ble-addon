@@ -121,12 +121,13 @@ The add-on announces itself to the **RuiDeng USB meter** integration (`ruideng_u
 two ways:
 
 - **Home Assistant discovery**, always: once rd-usb answers, the add-on sends the Supervisor
-  `{"host": "<add-on hostname>", "port": 45010, "path": "/", "meters": ["<MAC>", …]}`
+  `{"host": "127.0.0.1", "port": 45010, "path": "/", "meters": ["<MAC>", …]}`
   (`meters` is empty without `rfcomm_bind`). Home Assistant then offers to set up the
   integration. The add-on repeats it every 10 minutes, so it comes back after a Supervisor or
   Core restart. That endpoint serves rd-usb without the Ingress path (Ingress itself only admits
-  the Supervisor's proxy); it listens on the add-on's internal address only and accepts
-  connections from Home Assistant's internal network.
+  the Supervisor's proxy). It listens on loopback and the add-on's internal address and accepts
+  only the host's own addresses (Home Assistant Core shares the host network) and Home
+  Assistant's internal network; other machines on your network are refused.
 - **mDNS** (`mdns_advertise`), when `direct_port` is set: service `_rd-usb._tcp.local.` on
   `direct_port`, with TXT records `version` (rd-usb version), `path` (the Ingress path rd-usb
   runs under), `ingress=1` and `meters` (as in the discovery payload).
@@ -134,9 +135,19 @@ two ways:
 ### MQTT sensors
 
 With an MQTT broker (for example the Mosquitto add-on) installed, the meter appears under
-**Settings → Devices** as `<model> (<address>)` with voltage, current, power, temperature,
-resistance, data line voltages, accumulated charge (mAh) and energy (mWh), accumulated time and
-charging mode. Values a model does not report stay *unknown*. If the broker requires TLS, the
+**Settings → Devices** as `<model> <MAC>` (for example *UM34C 00:16:A6:00:1C:E3*, also for an
+`rfcomm_bind` port) with entity ids `sensor.rd_usb_<model>_<mac>_<value>` (for example
+`sensor.rd_usb_um34c_0016a6001ce3_voltage`). Meters without a known MAC (USB serial) keep
+`<model> (<port>)`.
+
+| Entity | Enabled by default |
+| :--- | :--- |
+| Charging mode | yes |
+| Voltage, Current, Power, Resistance, Temperature, Data plus voltage, Data minus voltage, Accumulated charge (mAh), Accumulated energy (mWh), Accumulated time | no |
+
+Entities whose value changes all the time start **disabled**, so they do not fill the recorder
+unasked; enable the ones you want under the device. Only rarely changing ones are enabled.
+Values a model does not report stay *unknown*. If the broker requires TLS, the
 add-on verifies its certificate against the system CA store. The sensors become unavailable when no
 reading arrives for three report intervals (at least a minute), for example while rd-usb is
 disconnected.
@@ -168,8 +179,8 @@ MQTT broker credentials.
 `direct_port` serves the same interface at `http://<home-assistant>:<port>/`. It listens on
 every interface of the host, VPN interfaces such as Tailscale or ZeroTier included, and rd-usb
 accepts cross-origin requests from any site (CORS `*`). Anyone who reaches the port can control
-the meter connection and delete data. Leave it empty unless you need it. It cannot be 45010,
-which the add-on uses itself.
+the meter connection and delete data. Leave it empty unless you need it. It cannot be 45010 or
+45011, which the add-on uses itself.
 
 ## Restarts
 

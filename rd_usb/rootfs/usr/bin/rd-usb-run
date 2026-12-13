@@ -10,10 +10,12 @@ set -euo pipefail
 
 readonly DATA_DIR=/data/rd-usb
 readonly NGINX_CONF=/etc/nginx/nginx.conf
-# rd-usb listens on this port on loopback; nginx serves the same port on the add-on's internal
-# address for Home Assistant Core (the discovery endpoint). Host networking shares the port space
-# with the host, so it avoids common ones. The Dockerfile's HEALTHCHECK uses it too.
-readonly BACKEND_PORT=45010
+# rd-usb listens on BACKEND_PORT on loopback only. nginx serves the plain endpoint for Home
+# Assistant Core (the discovery endpoint, no ingress path) on DISCOVERY_PORT, on loopback and the
+# add-on's internal address. Host networking shares the port space with the host, so both avoid
+# common ones. The Dockerfile's HEALTHCHECK uses DISCOVERY_PORT (nginx and rd-usb in one check).
+readonly BACKEND_PORT=45011
+readonly DISCOVERY_PORT=45010
 # Must match the domain of the integration that consumes the discovery (and config.yaml).
 readonly DISCOVERY_SERVICE=ruideng_usb_meter
 
@@ -55,7 +57,8 @@ mkdir -p "${DATA_DIR}"
 direct_server=""
 if bashio::config.has_value 'direct_port'; then
     direct_port="$(bashio::config 'direct_port')"
-    if [[ "${direct_port}" == "${BACKEND_PORT}" || "${direct_port}" == "${ingress_port}" ]]; then
+    if [[ "${direct_port}" == "${BACKEND_PORT}" || "${direct_port}" == "${DISCOVERY_PORT}" \
+        || "${direct_port}" == "${ingress_port}" ]]; then
         bashio::exit.nok "direct_port ${direct_port} is used by the add-on itself; pick another port."
     fi
     bashio::log.warning "Direct access on port ${direct_port} is enabled on every interface; rd-usb has no login, so anyone who reaches it can use it."
@@ -80,6 +83,23 @@ proxy_buffering off;
 proxy_read_timeout 1h;
 EOF
 
+# The host's own addresses: Core connects from one of them (host network on both sides).
+host_addresses() {
+    # IPv4: local (/32 host LOCAL) routes; IPv6: every configured interface address.
+    awk '/32 host LOCAL/ { print ip } { ip = $2 }' /proc/net/fib_trie 2>/dev/null
+    if [[ -r /proc/net/if_inet6 ]]; then
+        awk '{ print $1 }' /proc/net/if_inet6 | sed -E 's/(....)/\1:/g; s/:$//'
+    fi
+}
+allow_local=""
+while read -r address; do
+    [[ -n "${address}" ]] && allow_local+="        allow ${address};"$'\n'
+done < <(host_addresses | sort -u)
+ingress_listen=""
+if [[ "${ingress_ip}" != 127.0.0.1 ]]; then
+    ingress_listen=$'\n'"        listen ${ingress_ip}:${DISCOVERY_PORT};"
+fi
+
 cat > "${NGINX_CONF}" <<EOF
 worker_processes 1;
 pid /tmp/nginx.pid;
@@ -101,15 +121,16 @@ http {
             include /etc/nginx/rd-usb-proxy.conf;
         }
     }
-    # Plain endpoint announced through Supervisor discovery (path "/"), for Home Assistant Core
-    # and nothing else on the LAN: it listens on the add-on's internal address only and admits
-    # the Supervisor's network (172.30.32.0/23, where Core's connections to that address come
-    # from) and loopback. "/" maps into rd-usb's prefix; links rd-usb renders already carry the
-    # prefix (static files, Socket.IO) and pass through unchanged.
+    # Plain endpoint announced through Supervisor discovery (127.0.0.1, path "/"), for Home
+    # Assistant Core and nothing else on the LAN. Core and this add-on both use the host network,
+    # so Core's connections come from one of the host's own addresses (live: 192.168.2.4, the
+    # host's LAN address). Admitted: loopback, the host's own addresses (detected at start), and
+    # the Supervisor's network; every other LAN client is denied. "/" maps into rd-usb's prefix;
+    # links rd-usb renders already carry it (static files, Socket.IO) and pass through unchanged.
     server {
-        listen ${ingress_ip}:${BACKEND_PORT};
+        listen 127.0.0.1:${DISCOVERY_PORT};${ingress_listen}
+${allow_local}        allow 127.0.0.0/8;
         allow 172.30.32.0/23;
-        allow 127.0.0.0/8;
         deny all;
         location ^~ ${ingress_entry}/ {
             proxy_pass http://127.0.0.1:${BACKEND_PORT};
@@ -189,6 +210,7 @@ nginx_pid=$!
 # helper: if it dies, rd-usb's port fails and the add-on keeps serving USB meters.
 bridged_macs=()
 watchdog_meters=()
+port_macs=()
 if ((${#bridge_args[@]} > 0)); then
     rm -rf "${RFCOMM_DIR}"
     python /usr/lib/rd-usb/rd_usb_rfcomm_bridge.py --link-dir "${RFCOMM_DIR}" "${bridge_args[@]}" &
@@ -202,6 +224,7 @@ if ((${#bridge_args[@]} > 0)); then
         if [[ -L "${RFCOMM_DIR}/rfcomm${index}" ]]; then
             bridged_macs+=("${mac^^}")
             watchdog_meters+=(--meter "${index}=${mac^^}")
+            port_macs+=("${RFCOMM_DIR}/rfcomm${index}=${mac^^}")
         else
             bashio::log.warning "${mac} has no port at ${RFCOMM_DIR}/rfcomm${index}; see the bridge's log above."
         fi
@@ -212,6 +235,9 @@ fi
 # the integration can hand a meter over instead of fighting for its single RFCOMM link.
 meters="$(IFS=,; echo "${bridged_macs[*]}")"
 meters_json="$(jq -cn '$ARGS.positional' --args "${bridged_macs[@]}")"
+# rd-usb's on-receive hook inherits this: MQTT names a bridged meter after its MAC, not the port.
+RD_USB_PORT_MACS="$(IFS=,; echo "${port_macs[*]}")"
+export RD_USB_PORT_MACS
 
 bashio::log.info "Starting rd-usb on 127.0.0.1:${BACKEND_PORT} with prefix ${ingress_entry}."
 python /opt/rd-usb/web.py "${BACKEND_PORT}" --listen 127.0.0.1 --daemon \
@@ -242,7 +268,9 @@ announce_discovery() {
     fi
     local config sent=false
     # The plain endpoint below, not the ingress path: ingress admits only the Supervisor's proxy.
-    config="$(bashio::var.json host "$(bashio::app.hostname)" port "^${BACKEND_PORT}" path "/" meters "^${meters_json}")"
+    # 127.0.0.1: Core and this add-on share the host network, so loopback reaches nginx without
+    # depending on what the add-on's hostname resolves to (live, it led to the LAN address).
+    config="$(bashio::var.json host 127.0.0.1 port "^${DISCOVERY_PORT}" path "/" meters "^${meters_json}")"
     while true; do
         if bashio::discovery "${DISCOVERY_SERVICE}" "${config}" >/dev/null; then
             [[ "${sent}" == false ]] && bashio::log.info "Sent Home Assistant discovery for ${DISCOVERY_SERVICE}."

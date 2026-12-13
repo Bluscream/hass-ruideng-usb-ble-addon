@@ -59,4 +59,4 @@ configuration:
     name: Direct access port
     description: >-
       Optional port to also serve the web interface on every network interface (VPNs included),
-      without Home Assistant login. Leave empty to use Ingress only. Cannot be 45010.
+      without Home Assistant login. Leave empty to use Ingress only. Cannot be 45010 or 45011.
