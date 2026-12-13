@@ -47,7 +47,10 @@ import urllib.request
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 logger = logging.getLogger("rd_usb_watchdog")
 
@@ -138,44 +141,55 @@ class History:
     in_progress: bool = False
 
 
-# rd-usb's Daemon.log writes "YYYY-MM-DD HH:mm:ss - <message>\n"; these mark a session.
+# rd-usb's Daemon.log writes "YYYY-MM-DD HH:mm:ss - <message>\n"; these mark a session. Rows are
+# ordered by id (insertion order), never by their timestamps: several share one second.
 EVENTS = ("Connecting", "Connected", "Disconnecting", "Disconnected")
-_SESSION_QUERY = (
-    "SELECT id, message FROM logs WHERE id >= "
-    "(SELECT MAX(id) FROM logs WHERE message LIKE '% - Connecting' || char(10)) ORDER BY id"
-)
+LOG_WINDOW = 1000
+_LOG_QUERY = f"SELECT id, message FROM (SELECT id, message FROM logs ORDER BY id DESC LIMIT {LOG_WINDOW}) ORDER BY id"  # noqa: S608 # constant
 
 
-def parse_session(rows: list[tuple[int, str]]) -> History:
-    """Summarise the log rows of one session, starting at its ``Connecting`` entry."""
+def parse_log(rows: list[tuple[int, str]]) -> History:
+    """Summarise rd-usb's log rows (ascending id).
+
+    ``connected_id`` is the latest genuine ``Connected``: one with no ``Disconnecting`` between it
+    and its session's ``Connecting`` (a close during connect retries makes rd-usb log a bogus
+    ``Connected`` after ``Disconnecting``, because Daemon.retry returns None once stopped). Any
+    ``Disconnecting`` after the latest ``Connecting`` or after the latest genuine ``Connected``
+    means the connection was closed on purpose.
+    """
     connected_id: int | None = None
-    closed = done = False
+    last_connecting: int | None = None
+    last_disconnecting: int | None = None
+    session_closed = session_done = False
     for row_id, message in rows:
         event = message.rstrip("\n").rpartition(" - ")[2]
-        if event not in EVENTS:
-            continue
-        if event == "Disconnecting":
-            closed = True
+        if event == "Connecting":
+            last_connecting = row_id
+            session_closed = session_done = False
+        elif event == "Disconnecting":
+            last_disconnecting = row_id
+            session_closed = True
         elif event == "Disconnected":
-            done = True
-        # A close during connect retries makes rd-usb log "Connected" after "Disconnecting"
-        # (Daemon.retry returns None once stopped); that one is not a connection.
-        elif event == "Connected" and not closed and connected_id is None:
+            session_done = True
+        elif event == "Connected" and not session_closed:
             connected_id = row_id
-    return History(connected_id, closed, bool(rows) and not done)
+    closed = last_disconnecting is not None and any(
+        mark is not None and last_disconnecting > mark for mark in (last_connecting, connected_id)
+    )
+    return History(connected_id, closed, last_connecting is not None and not session_done)
 
 
 def read_history(data_dir: Path) -> History:
-    """Read the latest session from rd-usb's sqlite log."""
+    """Read rd-usb's recent connection history from its sqlite log."""
     path = data_dir / "data.db"
     if not path.exists():
         return History()
     try:
         with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=5)) as db:
-            rows = [(int(row[0]), str(row[1])) for row in db.execute(_SESSION_QUERY)]
+            rows = [(int(row[0]), str(row[1])) for row in db.execute(_LOG_QUERY)]
     except sqlite3.Error:
         return History()
-    return parse_session(rows)
+    return parse_log(rows)
 
 
 def rfcomm_show(index: int) -> str:
@@ -236,6 +250,8 @@ class Watchdog:
     armed: bool = False
     primed: bool = False
     seen_connected: int | None = None
+    settle: float = 5.0
+    sleep: Callable[[float], None] = time.sleep
 
     def snapshot(self) -> tuple[Snapshot, int | None]:
         """Read config.json, rd-usb's status and the held binding."""
@@ -262,8 +278,8 @@ class Watchdog:
             self.backoff.reset()
         return history
 
-    def round(self) -> float | None:
-        """Run one check; return the backoff delay after an attempt, None when nothing was done."""
+    def eligible(self) -> tuple[Snapshot, int] | None:
+        """Read everything and return what to act on, or None when the watchdog must stay idle."""
         snap, index = self.snapshot()
         history = self.track(snap.status)
         if index is None or not auto_connect_on(snap.config):
@@ -271,6 +287,23 @@ class Watchdog:
             return None
         if snap.status != "disconnected" or not self.armed or history.closed_on_purpose or history.in_progress:
             return None
+        return snap, index
+
+    def round(self) -> float | None:
+        """Run one check; return the backoff delay after an attempt, None when nothing was done.
+
+        A disconnect is only acted on when it still looks unintended after ``settle`` seconds, read
+        again from scratch: rd-usb's close logs "Disconnecting" and "Disconnected" within the same
+        second as the status change, so a single read can catch it half-written. Nothing (no rebind,
+        no open) happens unless both reads agree.
+        """
+        if self.eligible() is None:
+            return None
+        self.sleep(self.settle)
+        found = self.eligible()
+        if found is None:
+            return None
+        snap, index = found
         mac = self.meters[index]
         if not binding_ok(snap.binding, mac):
             logger.info("rfcomm%d (%s) is %r; binding it again.", index, mac, snap.binding or "unbound")
@@ -310,6 +343,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--interval", type=float, default=10, help="seconds between checks")
     parser.add_argument("--min-backoff", type=float, default=10)
     parser.add_argument("--max-backoff", type=float, default=300)
+    parser.add_argument("--settle", type=float, default=5, help="seconds a disconnect must persist before acting")
     args = parser.parse_args(argv)
     if not args.meter:
         logger.info("No bound meters; the reconnect watchdog has nothing to watch.")
@@ -317,6 +351,7 @@ def main(argv: list[str]) -> int:
     watchdog = Watchdog(
         args.url, args.data_dir, dict(args.meter), args.bind_command, Backoff(args.min_backoff, args.max_backoff)
     )
+    watchdog.settle = args.settle
     logger.info("Reconnect watchdog for %s.", ", ".join(f"rfcomm{i}={m}" for i, m in sorted(watchdog.meters.items())))
     while True:
         delay = watchdog.round()

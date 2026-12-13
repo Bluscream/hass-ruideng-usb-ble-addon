@@ -6,7 +6,9 @@
   link rd-usb stayed disconnected although the meter answered again; the add-on now rebinds a
   closed `/dev/rfcommN` and asks rd-usb to connect, backing off from 10 s to 5 min. It only
   reacts to unintended drops: after Disconnect or the integration's `close` handover (told apart
-  by rd-usb's "Disconnecting" log entry) it stays idle until rd-usb is connected again.
+  by rd-usb's "Disconnecting" log entry) it stays idle until rd-usb is connected again. A
+  disconnect must still look unintended after a 5 s settle period, read again from rd-usb's log
+  (by row id), before the watchdog rebinds or reconnects anything.
 - `rfcomm_bind` only releases a `/dev/rfcommN` that is bound to its own configured address; a
   node bound to another device is left alone and reported.
 - `meters` lists only the addresses that were actually bound.

@@ -113,9 +113,53 @@ def started(tmp_path: Path, config: dict[str, Any] = CONFIG) -> tuple[FakeRdUsb,
     rd = FakeRdUsb(tmp_path, config)
     rd.connect()
     rd.drop()  # an earlier run's drop must not arm a fresh watchdog
-    dog = Watchdog("http://127.0.0.1:1/", tmp_path, {0: MAC}, "rd-usb-rfcomm-bind", Backoff(10, 300))
+    dog = Watchdog("http://127.0.0.1:1/", tmp_path, {0: MAC}, "rd-usb-rfcomm-bind", Backoff(10, 300), settle=0)
+    dog.sleep = lambda _seconds: None
     assert dog.round() is None
     return rd, dog
+
+
+def test_nas_handover_regression_closed_rfcomm_same_second(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Live on the NAS (b6e8006): the integration's close logged "Disconnecting" and "Disconnected"
+    # in one second, rfcomm0 showed "closed", and the watchdog rebound it and reconnected.
+    rec = Recorder(monkeypatch, f"rfcomm0: {MAC} channel 1 closed")
+    rd, dog = started(tmp_path)
+    rd.connect()
+    assert dog.round() is None
+    rd.emit("disconnecting", "Disconnecting")
+    rd.emit("disconnected", "Disconnected")
+    for _ in range(3):
+        assert dog.round() is None
+    assert rec.rebinds == []
+    assert rec.opens == []
+
+
+def test_close_landing_during_the_settle_period_is_honoured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The first read sees what looks like a drop; the integration's close lands while settling.
+    rec = Recorder(monkeypatch, f"rfcomm0: {MAC} channel 1 closed")
+    rd, dog = started(tmp_path)
+    rd.connect()
+    assert dog.round() is None
+    rd.drop()
+    settled: list[float] = []
+
+    def close_lands(seconds: float) -> None:
+        settled.append(seconds)
+        rd.emit(None, "Disconnecting", "Disconnected")
+
+    dog.sleep = close_lands
+    assert dog.round() is None
+    assert settled == [0]
+    assert rec.rebinds == []
+    assert rec.opens == []
+
+
+def test_disconnecting_after_the_last_connected_is_deliberate() -> None:
+    rows = [(1, "t - Connecting\n"), (2, "t - Connected\n"), (3, "t - null\n"), (4, "t - Disconnecting\n")]
+    assert rd_usb_watchdog.parse_log(rows).closed_on_purpose
+    rows += [(5, "t - Connecting\n"), (6, "t - Connected\n"), (7, "t - Disconnected\n")]
+    history = rd_usb_watchdog.parse_log(rows)
+    assert history == rd_usb_watchdog.History(6, closed_on_purpose=False, in_progress=False)
 
 
 def test_error_drop_reconnects_and_backs_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
