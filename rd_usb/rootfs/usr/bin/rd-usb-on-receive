@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# rd-usb --on-receive hook. rd-usb runs it with the path of a JSON file holding the measurements
+# buffered since the last call, and never deletes that file itself.
+set -uo pipefail
+
+payload="${1:?usage: rd-usb-on-receive PAYLOAD_FILE}"
+status=0
+
+if [[ "${RD_USB_MQTT_ENABLED:-false}" == true ]]; then
+    /usr/bin/rd-usb-mqtt "${payload}" || status=$?
+fi
+
+if [[ -n "${RD_USB_CUSTOM_COMMAND:-}" ]]; then
+    # The payload path is handed over as $1 rather than spliced into the command string.
+    bash -c "${RD_USB_CUSTOM_COMMAND} \"\$1\"" rd-usb-on-receive "${payload}" || status=$?
+fi
+
+rm -f -- "${payload}"
+exit "${status}"

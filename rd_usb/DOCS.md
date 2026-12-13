@@ -1,0 +1,88 @@
+# RD-USB
+
+This add-on runs [rd-usb](https://github.com/kolinger/rd-usb) by kolinger, a web interface and
+logger for RuiDeng / RDTech USB power meters. It opens in the Home Assistant sidebar through
+Ingress.
+
+| Meter | Connection |
+| :--- | :--- |
+| UM24C, UM25C, UM34C | Bluetooth classic (RFCOMM), or USB serial on models that have it |
+| TC66C | Bluetooth Low Energy, or USB serial (`TC66C-USB`) |
+
+## Installation
+
+1. Add this repository under **Settings → Add-ons → Add-on store → ⋮ → Repositories**.
+2. Install **RD-USB**, start it, and open it from the sidebar.
+3. On the **Setup** page, pick your meter model, then scan for it (Bluetooth) or pick its serial
+   port (USB), and press **Connect**.
+
+The Supervisor builds the image on the device the first time, which takes a few minutes on a
+Raspberry Pi.
+
+## Bluetooth
+
+The add-on uses the host's Bluetooth stack (BlueZ, over D-Bus) instead of running its own. It
+needs host networking because Bluetooth classic sockets only work in the host's network
+namespace, and the `NET_ADMIN` and `NET_RAW` capabilities for the device scan.
+
+Home Assistant's own Bluetooth integration uses the same adapters. Pair nothing by hand: the UM
+meters accept RFCOMM connections without pairing (PIN `1234` if asked). If the TC66C BLE scan
+finds nothing while Home Assistant is scanning actively, try again, or dedicate a second adapter
+to Home Assistant and leave the other for the meter.
+
+A UM meter can only hold one Bluetooth connection at a time. Disconnect the phone app first.
+
+## USB
+
+Plug a TC66C (or a UM meter with a serial cable) into the Home Assistant host. Its port
+(`/dev/ttyACM0`, `/dev/ttyUSB0`, …) appears on the Setup page. Restart the add-on if you plugged
+it in while the add-on was running and it does not show up.
+
+## Options
+
+| Option | Default | Description |
+| :--- | :--- | :--- |
+| `log_level` | `info` | Log level of the add-on's own scripts. rd-usb always logs at info. |
+| `mqtt_enabled` | `true` | Publish the newest reading to MQTT with discovery. Ignored when no broker is installed. |
+| `mqtt_topic_prefix` | `rd_usb` | State topics are `<prefix>/<meter>/state`. |
+| `mqtt_discovery_prefix` | `homeassistant` | Must match the MQTT integration's discovery prefix. |
+| `on_receive_interval` | `10` | Seconds between MQTT updates and on-receive command calls. |
+| `on_receive_command` | *(empty)* | Shell command run with the path of a JSON file of new readings as its last argument. |
+| `direct_port` | *(empty)* | Also serve the interface on this port on your network. **No login.** |
+
+### MQTT sensors
+
+With an MQTT broker (for example the Mosquitto add-on) installed, the meter appears under
+**Settings → Devices** as `<model> (<address>)` with voltage, current, power, temperature,
+resistance, data line voltages, accumulated charge (mAh) and energy (mWh), accumulated time and
+charging mode, depending on what the model reports. The sensors become unavailable when no
+reading arrives for three report intervals (at least a minute), for example while rd-usb is
+disconnected.
+
+Readings are only sent while rd-usb is connected to the meter. Set **Connect automatically** to
+*Yes* on rd-usb's Setup page so it reconnects after the add-on restarts.
+
+### On-receive command
+
+Put a script in the add-on's configuration folder (`/addon_configs/<slug>_rd_usb/` on the
+host, `/config` inside the add-on) and set `on_receive_command` to, for example,
+`/config/on-receive.sh`. It receives the path of a JSON file with all readings since its last
+call. The add-on deletes the file afterwards, so copy what you need.
+
+### Direct access
+
+`direct_port` serves the same interface at `http://<home-assistant>:<port>/`. Anyone on your
+network can then control the meter connection and delete data. Leave it empty unless you need
+it.
+
+## Data
+
+Settings and the measurement database live in the add-on's `/data/rd-usb` and are part of Home
+Assistant backups.
+
+## Support
+
+- Add-on issues: <https://github.com/Bluscream/hass-ruideng-usb-ble-addon/issues>
+- rd-usb itself: <https://github.com/kolinger/rd-usb/issues>
+
+rd-usb is licensed under the GPL-3.0; so is this add-on.

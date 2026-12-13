@@ -1,0 +1,34 @@
+---
+configuration:
+  log_level:
+    name: Protokollstufe
+    description: >-
+      Wie ausführlich die Skripte des Add-ons protokollieren. rd-usb selbst protokolliert immer
+      auf Stufe info.
+  mqtt_enabled:
+    name: An MQTT senden
+    description: >-
+      Sendet den neuesten Messwert mit Home-Assistant-Discovery an den MQTT-Broker, sodass das
+      Messgerät als Gerät mit Sensoren erscheint. Benötigt einen MQTT-Broker, etwa das
+      Mosquitto-Add-on.
+  mqtt_topic_prefix:
+    name: MQTT-Topic-Präfix
+    description: Status-Topics werden als <Präfix>/<Messgerät>/state veröffentlicht.
+  mqtt_discovery_prefix:
+    name: MQTT-Discovery-Präfix
+    description: Das in der MQTT-Integration eingestellte Discovery-Präfix, meist homeassistant.
+  on_receive_interval:
+    name: Meldeintervall
+    description: >-
+      Sekunden zwischen MQTT-Aktualisierungen und Aufrufen des On-Receive-Befehls. rd-usb selbst
+      zeichnet weiterhin mit der Rate aus seiner eigenen Einrichtungsseite auf.
+  on_receive_command:
+    name: On-Receive-Befehl
+    description: >-
+      Optionaler Shell-Befehl, der mit dem Pfad einer JSON-Datei mit neuen Messwerten als letztem
+      Argument ausgeführt wird, zum Beispiel /config/on-receive.sh. Läuft nach der MQTT-Aktualisierung.
+  direct_port:
+    name: Port für Direktzugriff
+    description: >-
+      Optionaler Port, über den die Weboberfläche zusätzlich im lokalen Netz erreichbar ist, ohne
+      Home-Assistant-Anmeldung. Leer lassen, um nur Ingress zu nutzen.

@@ -1,0 +1,35 @@
+# Tooling for the add-on's Python helper; the add-on itself is not a Python package.
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+src = ["rd_usb/rootfs/usr/lib/rd-usb", "tests"]
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+  "COM812",  # conflicts with the formatter
+  "D203", "D213",  # mutually exclusive with D211/D212, which are kept
+  "E501",  # the formatter owns line length
+  "D100", "D103",  # module and function docstrings: the module docstring explains the tool
+  "INP001",  # rootfs/ is a filesystem overlay, not a package tree
+  "CPY001",  # licensing is stated once, in LICENSE (GPL-3.0), not per file
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = [
+  "S101",  # pytest asserts
+  "PLR2004",  # literal expectations are the point of a test
+]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unreachable = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+show_error_codes = true
+mypy_path = "rd_usb/rootfs/usr/lib/rd-usb"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["rd_usb/rootfs/usr/lib/rd-usb"]

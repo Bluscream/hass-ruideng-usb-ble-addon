@@ -1,0 +1,55 @@
+---
+name: RD-USB (RuiDeng USB meters)
+version: "0.1.0"
+slug: rd_usb
+description: >-
+  Web GUI and logger for RuiDeng/RDTech UM24C, UM25C, UM34C (Bluetooth) and TC66C
+  (BLE or USB) meters, based on kolinger/rd-usb.
+url: https://github.com/Bluscream/hass-ruideng-usb-ble-addon
+arch:
+  - aarch64
+  - amd64
+
+ingress: true
+# 0 lets the Supervisor pick a free port; with host_network a fixed port could collide.
+ingress_port: 0
+panel_icon: mdi:usb-flash-drive
+panel_title: RD-USB
+
+# Bluetooth classic RFCOMM sockets (AF_BLUETOOTH) only work in the host network namespace.
+host_network: true
+# bleak talks to the host's BlueZ over the system D-Bus.
+host_dbus: true
+# PyBluez device discovery opens a raw HCI socket (NET_RAW) and issues adapter ioctls (NET_ADMIN).
+privileged:
+  - NET_ADMIN
+  - NET_RAW
+# TC66C over USB serial.
+uart: true
+usb: true
+
+services:
+  - mqtt:want
+
+map:
+  # /config: where users put their own on_receive_command scripts.
+  - type: app_config
+    read_only: true
+
+backup_exclude:
+  - rd-usb/cache
+
+options:
+  log_level: info
+  mqtt_enabled: true
+  mqtt_topic_prefix: rd_usb
+  mqtt_discovery_prefix: homeassistant
+  on_receive_interval: 10
+schema:
+  log_level: list(trace|debug|info|notice|warning|error|fatal)
+  mqtt_enabled: bool
+  mqtt_topic_prefix: match(^[A-Za-z0-9_\-/]+$)
+  mqtt_discovery_prefix: match(^[A-Za-z0-9_\-/]+$)
+  on_receive_interval: int(1,3600)
+  on_receive_command: str?
+  direct_port: port?

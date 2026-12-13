@@ -1,0 +1,39 @@
+---
+name: Lint
+
+# yamllint disable-line rule:comments-indentation
+on:
+  workflow_dispatch:
+  # Disabled: workflows do not run under this account; uncomment if you fork this repository.
+  # push:
+  #   branches: [main]
+  # pull_request:
+  # schedule:
+  #   - cron: "0 4 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  addon-linter:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: frenck/action-app-linter@v2.9.0
+        with:
+          path: ./rd_usb
+
+  yaml-shell-python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install yamllint ruff mypy pytest paho-mqtt==2.1.0
+      - run: yamllint --strict .
+      - run: shellcheck rd_usb/rootfs/usr/bin/*
+      - run: ruff format --check .
+      - run: ruff check .
+      - run: mypy --strict rd_usb/rootfs/usr/lib/rd-usb tests
+      - run: pytest

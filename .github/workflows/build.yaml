@@ -1,0 +1,34 @@
+---
+name: Build
+
+# yamllint disable-line rule:comments-indentation
+on:
+  workflow_dispatch:
+  # Disabled: workflows do not run under this account; uncomment if you fork this repository.
+  # push:
+  #   branches: [main]
+  # pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      # Build only, no push: the Supervisor builds the image on the device from the Dockerfile.
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./rd_usb
+          platforms: ${{ matrix.platform }}
+          push: false

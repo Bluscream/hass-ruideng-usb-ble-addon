@@ -1,0 +1,31 @@
+---
+configuration:
+  log_level:
+    name: Log level
+    description: How much the add-on's own scripts log. rd-usb itself always logs at info.
+  mqtt_enabled:
+    name: Publish to MQTT
+    description: >-
+      Send the newest reading to the MQTT broker with Home Assistant discovery, so the meter
+      shows up as a device with sensors. Needs an MQTT broker such as the Mosquitto add-on.
+  mqtt_topic_prefix:
+    name: MQTT topic prefix
+    description: State topics are published as <prefix>/<meter>/state.
+  mqtt_discovery_prefix:
+    name: MQTT discovery prefix
+    description: The discovery prefix configured in the MQTT integration, usually homeassistant.
+  on_receive_interval:
+    name: Report interval
+    description: >-
+      Seconds between MQTT updates and on-receive command calls. rd-usb itself keeps logging at
+      the rate set in its own setup page.
+  on_receive_command:
+    name: On-receive command
+    description: >-
+      Optional shell command run with the path of a JSON file of new readings as its last
+      argument, for example /config/on-receive.sh. Runs after the MQTT update.
+  direct_port:
+    name: Direct access port
+    description: >-
+      Optional port to also serve the web interface on the local network, without Home
+      Assistant login. Leave empty to use Ingress only.

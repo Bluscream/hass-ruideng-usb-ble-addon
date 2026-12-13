@@ -1,0 +1,142 @@
+#!/usr/bin/env bashio
+# shellcheck shell=bash
+# Starts rd-usb behind nginx for Home Assistant Ingress.
+#
+# rd-usb's --prefix mounts the app under a fixed path and renders every link, static asset and
+# the socket.io endpoint below it. Ingress strips its own /api/hassio_ingress/<token> path before
+# proxying, so nginx puts that path back on the way to rd-usb. The browser then sees links that
+# already carry the ingress path and every request round-trips through Ingress unchanged.
+set -euo pipefail
+
+readonly DATA_DIR=/data/rd-usb
+readonly NGINX_CONF=/etc/nginx/nginx.conf
+# Loopback port rd-usb listens on; host networking shares it with the host, so avoid common ones.
+readonly BACKEND_PORT=45010
+
+bashio::log.level "$(bashio::config 'log_level')"
+
+ingress_entry="$(bashio::addon.ingress_entry)"
+ingress_port="$(bashio::addon.ingress_port)"
+ingress_ip="$(bashio::addon.ip_address)"
+if [[ -z "${ingress_entry}" || -z "${ingress_port}" || -z "${ingress_ip}" ]]; then
+    bashio::exit.nok "Could not read the Ingress settings from the Supervisor."
+fi
+
+mkdir -p "${DATA_DIR}"
+
+direct_server=""
+if bashio::config.has_value 'direct_port'; then
+    direct_port="$(bashio::config 'direct_port')"
+    bashio::log.warning "Direct access on port ${direct_port} is enabled; rd-usb has no login, so anyone on the network can use it."
+    direct_server="
+    server {
+        listen ${direct_port};
+        location = / { return 302 ${ingress_entry}/; }
+        location / {
+            proxy_pass http://127.0.0.1:${BACKEND_PORT};
+            include /etc/nginx/rd-usb-proxy.conf;
+        }
+    }"
+fi
+
+cat > /etc/nginx/rd-usb-proxy.conf <<'EOF'
+proxy_http_version 1.1;
+proxy_set_header Host $host;
+proxy_set_header Upgrade $http_upgrade;
+proxy_set_header Connection $connection_upgrade;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+proxy_buffering off;
+proxy_read_timeout 1h;
+EOF
+
+cat > "${NGINX_CONF}" <<EOF
+worker_processes 1;
+pid /tmp/nginx.pid;
+error_log /dev/stderr warn;
+events { worker_connections 256; }
+http {
+    access_log off;
+    client_max_body_size 64m;
+    map \$http_upgrade \$connection_upgrade {
+        default upgrade;
+        ''      close;
+    }
+    server {
+        listen ${ingress_ip}:${ingress_port};
+        allow 172.30.32.2;
+        deny all;
+        location / {
+            proxy_pass http://127.0.0.1:${BACKEND_PORT}${ingress_entry}\$request_uri;
+            include /etc/nginx/rd-usb-proxy.conf;
+        }
+    }${direct_server}
+}
+EOF
+
+# rd-usb passes these through to the on-receive hook via its environment.
+export RD_USB_DATA_DIR="${DATA_DIR}"
+export RD_USB_MQTT_ENABLED=false
+if bashio::config.true 'mqtt_enabled'; then
+    if bashio::services.available 'mqtt'; then
+        RD_USB_MQTT_ENABLED=true
+        RD_USB_MQTT_HOST="$(bashio::services 'mqtt' 'host')"
+        RD_USB_MQTT_PORT="$(bashio::services 'mqtt' 'port')"
+        RD_USB_MQTT_USERNAME="$(bashio::services 'mqtt' 'username')"
+        RD_USB_MQTT_PASSWORD="$(bashio::services 'mqtt' 'password')"
+        RD_USB_MQTT_TOPIC_PREFIX="$(bashio::config 'mqtt_topic_prefix')"
+        RD_USB_MQTT_DISCOVERY_PREFIX="$(bashio::config 'mqtt_discovery_prefix')"
+        export RD_USB_MQTT_HOST RD_USB_MQTT_PORT RD_USB_MQTT_USERNAME RD_USB_MQTT_PASSWORD \
+            RD_USB_MQTT_TOPIC_PREFIX RD_USB_MQTT_DISCOVERY_PREFIX
+        bashio::log.info "Publishing readings to MQTT at ${RD_USB_MQTT_HOST}:${RD_USB_MQTT_PORT}."
+    else
+        bashio::log.warning "MQTT is enabled but no MQTT broker is available; readings stay local."
+    fi
+fi
+export RD_USB_MQTT_ENABLED
+if bashio::config.has_value 'on_receive_command'; then
+    RD_USB_CUSTOM_COMMAND="$(bashio::config 'on_receive_command')"
+    export RD_USB_CUSTOM_COMMAND
+fi
+
+RD_USB_ON_RECEIVE_INTERVAL="$(bashio::config 'on_receive_interval')"
+export RD_USB_ON_RECEIVE_INTERVAL
+on_receive_args=()
+if bashio::var.true "${RD_USB_MQTT_ENABLED}" || [[ -n "${RD_USB_CUSTOM_COMMAND:-}" ]]; then
+    on_receive_args=(--on-receive /usr/bin/rd-usb-on-receive
+        --on-receive-interval "${RD_USB_ON_RECEIVE_INTERVAL}")
+fi
+
+# rd-usb writes on-receive payload files into its working directory; keep them out of /data.
+cd /tmp
+
+bashio::log.info "Starting nginx on ${ingress_ip}:${ingress_port} for Ingress."
+nginx -g 'daemon off;' &
+nginx_pid=$!
+
+bashio::log.info "Starting rd-usb on 127.0.0.1:${BACKEND_PORT} with prefix ${ingress_entry}."
+python /opt/rd-usb/web.py "${BACKEND_PORT}" --listen 127.0.0.1 --daemon \
+    --data-dir "${DATA_DIR}" --prefix "${ingress_entry}" "${on_receive_args[@]}" &
+rd_usb_pid=$!
+
+stopping=false
+shutdown() {
+    kill -TERM "${rd_usb_pid}" "${nginx_pid}" 2>/dev/null || true
+}
+on_signal() {
+    stopping=true
+    shutdown
+}
+trap on_signal TERM INT
+
+# Either process ending on its own is fatal: exit non-zero so the Supervisor watchdog restarts
+# the add-on.
+set +e
+wait -n "${rd_usb_pid}" "${nginx_pid}"
+status=$?
+shutdown
+wait
+set -e
+if [[ "${stopping}" == true ]]; then
+    bashio::exit.ok
+fi
+bashio::exit.nok "A service stopped unexpectedly (exit status ${status})."
