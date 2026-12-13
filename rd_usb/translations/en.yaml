@@ -25,6 +25,12 @@ configuration:
       Optional executable such as /config/on-receive.sh, which gets the path of a JSON file of
       new readings as its argument, or a bash command line that finds that path in "$1".
       Runs after the MQTT update.
+  rfcomm_bind:
+    name: RFCOMM bind (UM meters)
+    description: >-
+      Bluetooth addresses of UM24C/UM25C/UM34C meters, bound to /dev/rfcomm0, /dev/rfcomm1, ...
+      (up to four). UM meters cannot be found by rd-usb's Bluetooth mode; choose "<model> Serial"
+      and the /dev/rfcommN port in rd-usb's setup instead.
   mdns_advertise:
     name: Advertise over mDNS
     description: >-

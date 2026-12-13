@@ -23,11 +23,25 @@ Raspberry Pi.
 
 The add-on uses the host's Bluetooth stack (BlueZ, over D-Bus) instead of running its own. It
 needs host networking because Bluetooth classic sockets only work in the host's network
-namespace. It requests no extra Linux capabilities: the Bluetooth classic device scan and RFCOMM
-connections need none, and adapter power and pairing stay with the host's `bluetoothd`.
+namespace, and `NET_ADMIN` to bind `/dev/rfcommN` (see below). Adapter power and pairing stay
+with the host's `bluetoothd`.
 
-Home Assistant's own Bluetooth integration uses the same adapters. Pair nothing by hand: the UM
-meters accept RFCOMM connections without pairing (PIN `1234` if asked). If the TC66C BLE scan
+### UM24C, UM25C, UM34C: use rfcomm_bind
+
+UM meters do not publish the SDP service record rd-usb's Bluetooth mode looks for, so connecting
+in that mode fails with *"Bluetooth service not found, try to initiate Setup again"*. Bind the
+meter to a serial device instead:
+
+1. Find the meter's address (rd-usb's Bluetooth scan on the Setup page shows it, for example
+   `00:16:A6:00:1C:E3`) and add it to `rfcomm_bind`. The first address becomes `/dev/rfcomm0`,
+   the second `/dev/rfcomm1`, and so on (up to four). Restart the add-on.
+2. On rd-usb's Setup page choose **"<model> Serial"** (for example *UM34C Serial*) and the port
+   `/dev/rfcomm0`, then connect.
+
+The connection opens when rd-usb opens the port; no pairing or PIN is needed. The binding stays
+in place when the add-on stops, so the port is ready at the next start.
+
+Home Assistant's own Bluetooth integration uses the same adapters. Pair nothing by hand. If the TC66C BLE scan
 finds nothing while Home Assistant is scanning actively, try again, or dedicate a second adapter
 to Home Assistant and leave the other for the meter.
 
@@ -49,6 +63,7 @@ it in while the add-on was running and it does not show up.
 | `mqtt_discovery_prefix` | `homeassistant` | Must match the MQTT integration's discovery prefix. |
 | `on_receive_interval` | `10` | Seconds between MQTT updates and on-receive command calls. |
 | `on_receive_command` | *(empty)* | Script path or bash command run with the path of a JSON file of new readings; see below. |
+| `rfcomm_bind` | *(empty)* | UM meter addresses bound to `/dev/rfcomm0`… for rd-usb's "<model> Serial" mode. Up to four. |
 | `mdns_advertise` | `true` | Announce `direct_port` on the network as `_rd-usb._tcp`. Needs `direct_port`. |
 | `direct_port` | *(empty)* | Also serve the interface on this port on your network. **No login.** |
 

@@ -30,6 +30,14 @@ else
     log "Not starting D-Bus/bluetoothd (RD_BLUETOOTH=false); using the host's BlueZ if /run/dbus is mounted."
 fi
 
+# UM meters publish no SDP record, so rd-usb's Bluetooth mode cannot find them; bind each listed
+# MAC to /dev/rfcommN instead and use rd-usb's "<model> Serial" mode with that port.
+# RD_RFCOMM_BIND="MAC1 MAC2 ..." -> rfcomm0, rfcomm1, ...
+read -r -a rfcomm_macs <<< "${RD_RFCOMM_BIND:-}"
+if ((${#rfcomm_macs[@]} > 0)) && ! "${launcher_dir}/rd-usb-rfcomm-bind.sh" "${rfcomm_macs[@]}"; then
+    log "Some RD_RFCOMM_BIND entries could not be bound; see above."
+fi
+
 args=("${port}" --listen "${RD_LISTEN:-0.0.0.0}" --daemon --data-dir "${DATA_DIR}")
 if [[ -n "${RD_ON_RECEIVE:-}" ]]; then
     args+=(--on-receive "${RD_ON_RECEIVE}" --on-receive-interval "${RD_ON_RECEIVE_INTERVAL:-60}")

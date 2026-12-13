@@ -18,13 +18,17 @@ optional MQTT sensors. See [`rd_usb/DOCS.md`](rd_usb/DOCS.md).
 ## Without Home Assistant OS: Unraid and Docker Compose
 
 Both run the upstream `kolinger/rd-usb` image unchanged, with two files from this repository
-mounted read-only: [`unraid/start.sh`](unraid/start.sh) and
-[`tools/rd-usb-mdns.py`](tools/rd-usb-mdns.py). Nothing has to be built or pushed to a registry.
+mounted read-only: [`unraid/start.sh`](unraid/start.sh),
+[`tools/rd-usb-mdns.py`](tools/rd-usb-mdns.py) and
+[`tools/rd-usb-rfcomm-bind.sh`](tools/rd-usb-rfcomm-bind.sh). Nothing has to be built or pushed to a registry.
 The launcher:
 
 - starts its own D-Bus system bus and `bluetoothd` (Unraid ships no BlueZ), which needs host
   networking and a privileged container; `RD_BLUETOOTH=false` skips that for USB-only use or for
   hosts whose own BlueZ is mounted in through `/run/dbus`
+- binds the UM meters listed in `RD_RFCOMM_BIND` (space-separated addresses) to
+  `/dev/rfcomm0`, `/dev/rfcomm1`, … on channel 1: UM meters publish no SDP record, so in
+  rd-usb pick **"<model> Serial"** with that port instead of the Bluetooth mode
 - starts rd-usb on `RD_PORT` (default 5010), with `RD_ON_RECEIVE` / `RD_ON_RECEIVE_INTERVAL`
   passed to `--on-receive` / `--on-receive-interval`
 - with `RD_MDNS=true` (default) advertises `_rd-usb._tcp.local.` with TXT `version`, `path=/`
@@ -39,7 +43,8 @@ rd-usb has no login: anyone who reaches the port can use it.
 mkdir -p /mnt/user/appdata/hass-ruideng-usb-ble/launcher
 cd /mnt/user/appdata/hass-ruideng-usb-ble/launcher
 base=https://raw.githubusercontent.com/Bluscream/hass-ruideng-usb-ble-addon/main
-curl -fsSLO "$base/unraid/start.sh" && curl -fsSLO "$base/tools/rd-usb-mdns.py"
+curl -fsSLO "$base/unraid/start.sh" && curl -fsSLO "$base/tools/rd-usb-mdns.py" \
+  && curl -fsSLO "$base/tools/rd-usb-rfcomm-bind.sh" && chmod +x start.sh rd-usb-rfcomm-bind.sh
 curl -fsSL -o /boot/config/plugins/dockerMan/templates-user/my-hass-ruideng-usb-ble.xml \
   "$base/unraid/my-hass-ruideng-usb-ble.xml"
 ```
@@ -77,7 +82,7 @@ It is the same file the add-on runs (a test keeps the two identical).
 
 ```bash
 yamllint .
-shellcheck rd_usb/rootfs/usr/bin/* unraid/start.sh
+shellcheck rd_usb/rootfs/usr/bin/* unraid/start.sh tools/rd-usb-rfcomm-bind.sh
 ruff format --check . && ruff check . && mypy --strict rd_usb/rootfs/usr/lib/rd-usb tests tools && pytest
 docker build -t rd-usb-addon rd_usb
 ```

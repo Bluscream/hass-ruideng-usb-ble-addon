@@ -28,6 +28,12 @@ configuration:
       Optionales Programm wie /config/on-receive.sh, das den Pfad einer JSON-Datei mit neuen
       Messwerten als Argument erhält, oder eine Bash-Befehlszeile, die diesen Pfad in "$1"
       findet. Läuft nach der MQTT-Aktualisierung.
+  rfcomm_bind:
+    name: RFCOMM-Bindung (UM-Messgeräte)
+    description: >-
+      Bluetooth-Adressen von UM24C/UM25C/UM34C-Messgeräten, gebunden an /dev/rfcomm0,
+      /dev/rfcomm1, ... (bis zu vier). Der Bluetooth-Modus von rd-usb findet UM-Messgeräte nicht;
+      wähle stattdessen "<Modell> Serial" und den Port /dev/rfcommN in der rd-usb-Einrichtung.
   mdns_advertise:
     name: Per mDNS ankündigen
     description: >-

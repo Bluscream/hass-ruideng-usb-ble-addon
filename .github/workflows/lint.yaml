@@ -32,7 +32,7 @@ jobs:
           python-version: "3.11"
       - run: pip install yamllint ruff mypy pytest paho-mqtt==2.1.0 zeroconf==0.154.1
       - run: yamllint --strict .
-      - run: shellcheck rd_usb/rootfs/usr/bin/* unraid/start.sh
+      - run: shellcheck rd_usb/rootfs/usr/bin/* unraid/start.sh tools/rd-usb-rfcomm-bind.sh
       - run: ruff format --check .
       - run: ruff check .
       - run: mypy --strict rd_usb/rootfs/usr/lib/rd-usb tests tools

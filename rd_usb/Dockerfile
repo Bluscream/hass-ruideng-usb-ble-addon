@@ -35,7 +35,7 @@ COPY rootfs /
 # fallback), so this checks rd-usb rather than nginx. 45010 is BACKEND_PORT in rd-usb-run.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
     CMD curl -fsS -o /dev/null http://127.0.0.1:45010/ || exit 1
-RUN chmod a+x /usr/bin/rd-usb-run /usr/bin/rd-usb-on-receive /usr/bin/rd-usb-mqtt
+RUN chmod a+x /usr/bin/rd-usb-run /usr/bin/rd-usb-on-receive /usr/bin/rd-usb-mqtt /usr/bin/rd-usb-rfcomm-bind
 
 # No s6-overlay here, so the Supervisor's default Docker init stays PID 1; this script supervises
 # rd-usb and nginx under it.

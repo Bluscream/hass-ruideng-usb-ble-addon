@@ -20,11 +20,21 @@ panel_title: RD-USB
 host_network: true
 # bleak talks to the host's BlueZ over the system D-Bus.
 host_dbus: true
-# No extra capabilities: PyBluez inquiry (HCIINQUIRY) and RFCOMM connects need none, and an
-# inquiry ran without NET_ADMIN and without NET_RAW in a test container. Adapter power and
-# pairing stay with the host's bluetoothd.
-# TC66C over USB serial (pyserial only needs the tty devices).
+# NET_ADMIN is only for rfcomm_bind: binding /dev/rfcommN (RFCOMMCREATEDEV) fails with EPERM
+# without it, tested in a container. Scanning and RFCOMM sockets need no capabilities; adapter
+# power and pairing stay with the host's bluetoothd.
+privileged:
+  - NET_ADMIN
+# TC66C over USB serial, and /dev/rfcommN nodes that already exist when the add-on starts (both
+# are tty devices, which uart grants).
 uart: true
+# Nodes rfcomm_bind creates while the add-on runs: the Supervisor allows each listed path when it
+# appears (a missing path is ignored at start). The host's /dev is mounted, so no copy is needed.
+devices:
+  - /dev/rfcomm0
+  - /dev/rfcomm1
+  - /dev/rfcomm2
+  - /dev/rfcomm3
 
 services:
   - mqtt:want
@@ -50,6 +60,7 @@ options:
   mqtt_discovery_prefix: homeassistant
   on_receive_interval: 10
   mdns_advertise: true
+  rfcomm_bind: []
 schema:
   log_level: list(trace|debug|info|notice|warning|error|fatal)
   mqtt_enabled: bool
@@ -58,4 +69,6 @@ schema:
   on_receive_interval: int(1,3600)
   on_receive_command: str?
   mdns_advertise: bool
+  rfcomm_bind:
+    - match(^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$)
   direct_port: port?

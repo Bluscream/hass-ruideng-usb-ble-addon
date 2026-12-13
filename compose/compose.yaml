@@ -23,6 +23,8 @@ services:
       RD_MDNS: ${RD_MDNS:-true}
       RD_MDNS_NAME: ${RD_MDNS_NAME:-}
       RD_BLUETOOTH: ${RD_BLUETOOTH:-true}
+      # UM meters: space-separated MACs bound to /dev/rfcomm0.. for rd-usb's "<model> Serial" mode.
+      RD_RFCOMM_BIND: ${RD_RFCOMM_BIND:-}
       RD_ON_RECEIVE: ${RD_ON_RECEIVE:-}
       RD_ON_RECEIVE_INTERVAL: ${RD_ON_RECEIVE_INTERVAL:-60}
       RD_USB_VERSION: ${RD_USB_VERSION:-latest}
@@ -31,6 +33,7 @@ services:
       - ${RD_DATA_DIR:-./data}:/opt/rd-usb/data
       - ../unraid/start.sh:/opt/hass-ruideng/start.sh:ro
       - ../tools/rd-usb-mdns.py:/opt/hass-ruideng/rd-usb-mdns.py:ro
+      - ../tools/rd-usb-rfcomm-bind.sh:/opt/hass-ruideng/rd-usb-rfcomm-bind.sh:ro
       # Host already runs BlueZ (most desktop Linux, Raspberry Pi OS): set RD_BLUETOOTH=false and
       # use the host's bluetoothd over its system bus instead of starting a second one.
       # - /run/dbus:/run/dbus:ro

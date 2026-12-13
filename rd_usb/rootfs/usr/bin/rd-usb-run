@@ -130,6 +130,18 @@ if bashio::var.true "${RD_USB_MQTT_ENABLED}" || [[ -n "${RD_USB_CUSTOM_COMMAND:-
         --on-receive-interval "${RD_USB_ON_RECEIVE_INTERVAL}")
 fi
 
+# UM meters publish no SDP record, so they are bound to /dev/rfcommN for rd-usb's "<model> Serial"
+# mode. config.yaml lists rfcomm0-3 under devices, so only four can be granted.
+readonly RFCOMM_MAX=4
+mapfile -t rfcomm_macs < <(bashio::config 'rfcomm_bind')
+if ((${#rfcomm_macs[@]} > RFCOMM_MAX)); then
+    bashio::log.warning "Only the first ${RFCOMM_MAX} rfcomm_bind entries are used."
+    rfcomm_macs=("${rfcomm_macs[@]:0:RFCOMM_MAX}")
+fi
+if ((${#rfcomm_macs[@]} > 0)) && ! /usr/bin/rd-usb-rfcomm-bind "${rfcomm_macs[@]}"; then
+    bashio::log.warning "Some rfcomm_bind entries could not be bound; see above."
+fi
+
 # rd-usb writes on-receive payload files into its working directory; keep them out of /data.
 cd /tmp
 
