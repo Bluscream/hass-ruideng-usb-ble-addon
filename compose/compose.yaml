@@ -1,25 +1,29 @@
 ---
 # rd-usb with its own D-Bus + bluetoothd and mDNS advertising, the compose equivalent of
-# unraid/my-hass-ruideng-usb-ble.xml. Copy .env.example to .env next to this file and adjust.
-name: hass-ruideng-usb-ble
+# unraid/my-rd-usb.xml. Copy .env.example to .env next to this file and adjust.
+name: rd-usb
 
 services:
   rd-usb:
     # Upstream image; the launcher and advertiser come from this repository as read-only mounts,
-    # so nothing has to be built or pushed.
-    image: kolinger/rd-usb:latest
-    container_name: hass-ruideng-usb-ble
+    # so nothing has to be built or pushed. Pinned by digest (rd-usb 1.24.2), the same as the
+    # add-on's Dockerfile; see the README for how to bump it.
+    # This stack REPLACES any other rd-usb container on the host; never run both (two bluetoothd
+    # on one adapter, one RFCOMM link per UM meter, same default port).
+    image: kolinger/rd-usb@sha256:e7b53b8501350524600486ea66011536014f2a5df1e7addc97af7979722ea881
+    container_name: rd-usb
     # Bluetooth classic RFCOMM sockets only work in the host network namespace, and mDNS needs
     # the LAN's multicast.
     network_mode: host
     # Running bluetoothd needs raw HCI and mgmt access to the adapter; privileged also exposes
     # USB serial devices for the TC66C. For hosts with their own BlueZ, see the volumes below.
     privileged: true
-    entrypoint: ["/bin/bash", "/opt/hass-ruideng/start.sh"]
+    entrypoint: ["/bin/bash", "/opt/rd-usb-launcher/start.sh"]
     restart: unless-stopped
     mem_limit: 512m
     environment:
       RD_PORT: ${RD_PORT:-5010}
+      RD_LISTEN: ${RD_LISTEN:-0.0.0.0}
       RD_MDNS: ${RD_MDNS:-true}
       RD_MDNS_NAME: ${RD_MDNS_NAME:-}
       RD_BLUETOOTH: ${RD_BLUETOOTH:-true}
@@ -27,16 +31,18 @@ services:
       RD_RFCOMM_BIND: ${RD_RFCOMM_BIND:-}
       RD_ON_RECEIVE: ${RD_ON_RECEIVE:-}
       RD_ON_RECEIVE_INTERVAL: ${RD_ON_RECEIVE_INTERVAL:-60}
-      RD_USB_VERSION: ${RD_USB_VERSION:-latest}
+      RD_USB_VERSION: ${RD_USB_VERSION:-1.24.2}
       TZ: ${TZ:-Europe/Berlin}
     volumes:
       - ${RD_DATA_DIR:-./data}:/opt/rd-usb/data
-      - ../unraid/start.sh:/opt/hass-ruideng/start.sh:ro
-      - ../tools/rd-usb-mdns.py:/opt/hass-ruideng/rd-usb-mdns.py:ro
-      - ../tools/rd-usb-rfcomm-bind.sh:/opt/hass-ruideng/rd-usb-rfcomm-bind.sh:ro
+      - ../unraid/start.sh:/opt/rd-usb-launcher/start.sh:ro
+      - ../tools/rd-usb-mdns.py:/opt/rd-usb-launcher/rd-usb-mdns.py:ro
+      - ../tools/rd-usb-rfcomm-bind.sh:/opt/rd-usb-launcher/rd-usb-rfcomm-bind.sh:ro
       # Host already runs BlueZ (most desktop Linux, Raspberry Pi OS): set RD_BLUETOOTH=false and
       # use the host's bluetoothd over its system bus instead of starting a second one.
       # - /run/dbus:/run/dbus:ro
+    # Plain Docker/Compose only reports "unhealthy"; it does not restart the container for it.
+    # `restart: unless-stopped` covers the launcher exiting, which it does when rd-usb dies.
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1:$${RD_PORT}/ || exit 1"]
       interval: 30s

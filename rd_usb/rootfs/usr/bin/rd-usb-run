@@ -167,20 +167,26 @@ if bashio::config.true 'mdns_advertise'; then
     fi
 fi
 
+readonly DISCOVERY_RESEND_SECONDS=600
 announce_discovery() {
-    # One blocking readiness check through curl's own retry, then a single announcement.
+    # One blocking readiness check through curl's own retry, then the announcement, repeated
+    # periodically so a discovery lost by a Supervisor or Core restart comes back on its own.
     if ! curl --silent --fail -o /dev/null --max-time 5 --retry 30 --retry-delay 1 \
         --retry-connrefused "http://127.0.0.1:${BACKEND_PORT}${ingress_entry}/"; then
         bashio::log.warning "rd-usb did not answer; Home Assistant discovery was not sent."
         return
     fi
-    local config
+    local config sent=false
     config="$(bashio::var.json host "$(bashio::app.hostname)" port "^${BACKEND_PORT}" path "${ingress_entry}")"
-    if bashio::discovery "${DISCOVERY_SERVICE}" "${config}" >/dev/null; then
-        bashio::log.info "Sent Home Assistant discovery for ${DISCOVERY_SERVICE}."
-    else
-        bashio::log.warning "The Supervisor rejected the discovery for ${DISCOVERY_SERVICE}."
-    fi
+    while true; do
+        if bashio::discovery "${DISCOVERY_SERVICE}" "${config}" >/dev/null; then
+            [[ "${sent}" == false ]] && bashio::log.info "Sent Home Assistant discovery for ${DISCOVERY_SERVICE}."
+            sent=true
+        else
+            bashio::log.warning "The Supervisor rejected the discovery for ${DISCOVERY_SERVICE}."
+        fi
+        sleep "${DISCOVERY_RESEND_SECONDS}"
+    done
 }
 announce_discovery &
 helper_pids+=("$!")
@@ -194,7 +200,8 @@ trap 'stopping=true; shutdown' TERM INT
 # nginx or rd-usb ending on its own is fatal: exit non-zero so the Supervisor watchdog restarts
 # the add-on.
 set +e
-wait -n "${nginx_pid}" "${rd_usb_pid}"
+died=""
+wait -n -p died "${nginx_pid}" "${rd_usb_pid}"
 status=$?
 shutdown
 wait
@@ -202,4 +209,6 @@ set -e
 if [[ "${stopping}" == true ]]; then
     bashio::exit.ok
 fi
-bashio::exit.nok "A service stopped unexpectedly (exit status ${status})."
+service="nginx"
+[[ "${died}" == "${rd_usb_pid}" ]] && service="rd-usb"
+bashio::exit.nok "${service} stopped unexpectedly (exit status ${status})."

@@ -17,7 +17,7 @@ optional MQTT sensors. See [`rd_usb/DOCS.md`](rd_usb/DOCS.md).
 
 ## Without Home Assistant OS: Unraid and Docker Compose
 
-Both run the upstream `kolinger/rd-usb` image unchanged, with two files from this repository
+Both run the upstream `kolinger/rd-usb` image unchanged, with three files from this repository
 mounted read-only: [`unraid/start.sh`](unraid/start.sh),
 [`tools/rd-usb-mdns.py`](tools/rd-usb-mdns.py) and
 [`tools/rd-usb-rfcomm-bind.sh`](tools/rd-usb-rfcomm-bind.sh). Nothing has to be built or pushed to a registry.
@@ -29,7 +29,10 @@ The launcher:
 - binds the UM meters listed in `RD_RFCOMM_BIND` (space-separated addresses) to
   `/dev/rfcomm0`, `/dev/rfcomm1`, … on channel 1: UM meters publish no SDP record, so in
   rd-usb pick **"<model> Serial"** with that port instead of the Bluetooth mode
-- starts rd-usb on `RD_PORT` (default 5010), with `RD_ON_RECEIVE` / `RD_ON_RECEIVE_INTERVAL`
+- names the service that died in its log; `dbus-daemon` and rd-usb ending stop the container,
+  while a `bluetoothd` crash only logs a warning so USB meters keep working. With `/run/dbus`
+  mounted from the host it never starts a private bus over it
+- starts rd-usb on `RD_PORT` (default 5010) and `RD_LISTEN` (default `0.0.0.0`), with `RD_ON_RECEIVE` / `RD_ON_RECEIVE_INTERVAL`
   passed to `--on-receive` / `--on-receive-interval`
 - with `RD_MDNS=true` (default) advertises `_rd-usb._tcp.local.` with TXT `version`, `path=/`
   and `ingress=0`, so the `ruideng_usb_meter` integration discovers it. zeroconf is installed
@@ -37,21 +40,44 @@ The launcher:
 
 rd-usb has no login: anyone who reaches the port can use it.
 
+> **Replace, never run alongside.** This container (Unraid or Compose) replaces any existing
+> rd-usb container on the host. Stop and remove the old one first: two `bluetoothd` instances
+> fight over one adapter, a UM meter accepts only one RFCOMM link at a time, and both default to
+> port 5010. It uses the same `/mnt/user/appdata/rd-usb/data` folder, so existing settings and
+> measurements carry over.
+
+The image is pinned by digest (rd-usb 1.24.2), the same as the add-on's
+[`rd_usb/Dockerfile`](rd_usb/Dockerfile). To bump it, run
+`docker buildx imagetools inspect kolinger/rd-usb:latest`, then put the new index digest into the
+Dockerfile, `compose/compose.yaml` and the template's Repository field, and the matching version
+into `RD_USB_VERSION`.
+
 ### Unraid
 
+The repository is not published yet, so for now copy the files from a checkout (the paths
+below are where the template expects them). Rename an older `start.sh` in that folder first.
+
 ```bash
-mkdir -p /mnt/user/appdata/hass-ruideng-usb-ble/launcher
-cd /mnt/user/appdata/hass-ruideng-usb-ble/launcher
+# on the Unraid server, with the checkout in $repo
+cd /mnt/user/appdata/rd-usb
+cp "$repo/unraid/start.sh" "$repo/tools/rd-usb-mdns.py" "$repo/tools/rd-usb-rfcomm-bind.sh" .
+chmod +x start.sh rd-usb-rfcomm-bind.sh
+cp "$repo/unraid/my-rd-usb.xml" /boot/config/plugins/dockerMan/templates-user/
+```
+
+Once the repository is public, the same files come straight from GitHub:
+
+```bash
 base=https://raw.githubusercontent.com/Bluscream/hass-ruideng-usb-ble-addon/main
 curl -fsSLO "$base/unraid/start.sh" && curl -fsSLO "$base/tools/rd-usb-mdns.py" \
   && curl -fsSLO "$base/tools/rd-usb-rfcomm-bind.sh" && chmod +x start.sh rd-usb-rfcomm-bind.sh
-curl -fsSL -o /boot/config/plugins/dockerMan/templates-user/my-hass-ruideng-usb-ble.xml \
-  "$base/unraid/my-hass-ruideng-usb-ble.xml"
+curl -fsSL -o /boot/config/plugins/dockerMan/templates-user/my-rd-usb.xml \
+  "$base/unraid/my-rd-usb.xml"
 ```
 
-Then **Docker → Add Container → Template: hass-ruideng-usb-ble**. Data lives in
-`/mnt/user/appdata/hass-ruideng-usb-ble/data`. Do not run it alongside another container that
-starts its own `bluetoothd` on the same adapter.
+Then **Docker → Add Container → Template: rd-usb**. The folder is mounted read-only at
+`/opt/rd-usb-launcher`, and data lives in `/mnt/user/appdata/rd-usb/data`. The WebUI link
+always points at port 5010; edit it with the template if you change `RD_PORT`.
 
 ### Docker Compose
 
@@ -62,7 +88,8 @@ docker compose up -d
 ```
 
 [`compose/compose.yaml`](compose/compose.yaml) mounts the launcher and advertiser straight from
-the checkout, restarts unless stopped and has a healthcheck on the web port. On a host that
+the checkout, restarts unless stopped and has a healthcheck on the web port (plain Compose only
+marks the container unhealthy; it does not restart it for that). On a host that
 already runs BlueZ, set `RD_BLUETOOTH=false` and uncomment the `/run/dbus` mount.
 
 ## Tools

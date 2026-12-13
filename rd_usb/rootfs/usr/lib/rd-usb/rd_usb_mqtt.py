@@ -28,7 +28,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("rd_usb_mqtt")
 
-# Full key names only: "url" is merely the abbreviation of "support_url" and is rejected here.
+# Full key names: Home Assistant expands the abbreviation "url" to "support_url" while loading a
+# discovery payload, so only the full name passes its origin schema when validated directly.
 ORIGIN = {"name": "rd-usb add-on", "support_url": "https://github.com/Bluscream/hass-ruideng-usb-ble-addon"}
 # Root keys Home Assistant's device discovery schema accepts that this module uses; everything
 # else (expire_after included) belongs in the components.

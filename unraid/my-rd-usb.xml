@@ -1,0 +1,38 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>rd-usb</Name>
+  <Repository>kolinger/rd-usb@sha256:e7b53b8501350524600486ea66011536014f2a5df1e7addc97af7979722ea881</Repository>
+  <Registry>https://hub.docker.com/r/kolinger/rd-usb</Registry>
+  <Network>host</Network>
+  <MyIP/>
+  <MyMAC/>
+  <Shell>bash</Shell>
+  <Privileged>true</Privileged>
+  <Support>https://github.com/Bluscream/hass-ruideng-usb-ble-addon/issues</Support>
+  <Project>https://github.com/kolinger/rd-usb</Project>
+  <Overview>IMPORTANT: this container REPLACES any existing rd-usb container on this server; stop and remove that one first and never run both (two bluetoothd instances on one adapter, a UM meter accepts only one RFCOMM link, and both default to port 5010). rd-usb: web interface and logger for RuiDeng/RDTech USB meters (UM24C/UM25C/UM34C over Bluetooth classic, TC66C over BLE or USB serial). Runs the upstream kolinger/rd-usb image with a launcher from this repository: Unraid ships no BlueZ, so the launcher starts its own D-Bus and bluetoothd inside the container (host network and privileged give it the hci adapter), then rd-usb, and advertises it over mDNS as _rd-usb._tcp so the Home Assistant ruideng_usb_meter integration finds it. Before the first start, copy start.sh, rd-usb-mdns.py and rd-usb-rfcomm-bind.sh from a checkout of the repository into /mnt/user/appdata/rd-usb (rename an older start.sh there first; see the README). The image is pinned by digest to rd-usb 1.24.2; the README explains how to bump it. Web UI on the configured port (default 5010); it has no login.</Overview>
+  <Category>Tools:Utilities HomeAutomation:</Category>
+  <WebUI>http://[IP]:[PORT:5010]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/Bluscream/hass-ruideng-usb-ble-addon/main/unraid/my-rd-usb.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/Bluscream/hass-ruideng-usb-ble-addon/main/rd_usb/icon.png</Icon>
+  <ExtraParams>--memory=512M --restart unless-stopped --entrypoint /bin/bash</ExtraParams>
+  <PostArgs>/opt/rd-usb-launcher/start.sh</PostArgs>
+  <CPUset/>
+  <DateInstalled/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires>IMPORTANT: this container REPLACES any existing rd-usb container on this server; stop and remove that one first and never run both (two bluetoothd instances on one adapter, a UM meter accepts only one RFCOMM link, and both default to port 5010). start.sh, rd-usb-mdns.py and rd-usb-rfcomm-bind.sh from https://github.com/Bluscream/hass-ruideng-usb-ble-addon in /mnt/user/appdata/rd-usb, and a Bluetooth adapter (hci0) for Bluetooth meters.</Requires>
+  <Config Name="Data" Target="/opt/rd-usb/data" Default="/mnt/user/appdata/rd-usb/data" Mode="rw" Description="Settings and measurement database (sqlite); also caches zeroconf for mDNS." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/rd-usb/data</Config>
+  <Config Name="Launcher" Target="/opt/rd-usb-launcher" Default="/mnt/user/appdata/rd-usb" Mode="ro" Description="Folder (mounted read-only) holding start.sh (starts D-Bus, bluetoothd, rd-usb), rd-usb-mdns.py and rd-usb-rfcomm-bind.sh from the repository." Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/rd-usb</Config>
+  <Config Name="Port" Target="RD_PORT" Default="5010" Mode="" Description="Web UI port (host network, so this is the port on the server). The WebUI link of the Docker menu always points at 5010; edit the template's WebUI field too if you change this." Type="Variable" Display="always" Required="true" Mask="false">5010</Config>
+  <Config Name="Listen address" Target="RD_LISTEN" Default="0.0.0.0" Mode="" Description="Address the web UI binds to; 0.0.0.0 for all interfaces, or one LAN address of the server." Type="Variable" Display="advanced" Required="false" Mask="false">0.0.0.0</Config>
+  <Config Name="mDNS advertising" Target="RD_MDNS" Default="true" Mode="" Description="Advertise as _rd-usb._tcp (TXT path=/, ingress=0) so Home Assistant discovers it. true or false." Type="Variable" Display="always" Required="false" Mask="false">true</Config>
+  <Config Name="mDNS name" Target="RD_MDNS_NAME" Default="" Mode="" Description="Service name shown during discovery; empty means 'rd-usb on [hostname]'." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="RFCOMM bind" Target="RD_RFCOMM_BIND" Default="" Mode="" Description="Space-separated Bluetooth addresses of UM24C/UM25C/UM34C meters to bind to /dev/rfcomm0, /dev/rfcomm1, ... (channel 1). UM meters publish no SDP record, so rd-usb's Bluetooth mode cannot find them; choose '[model] Serial' and the /dev/rfcommN port in rd-usb's setup instead." Type="Variable" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="Bluetooth" Target="RD_BLUETOOTH" Default="true" Mode="" Description="Start D-Bus and bluetoothd in the container. false for USB-only use." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
+  <Config Name="On-receive command" Target="RD_ON_RECEIVE" Default="" Mode="" Description="Optional command run with the path of a JSON file of new readings as its last argument (rd-usb --on-receive). The command must delete the file." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="On-receive interval" Target="RD_ON_RECEIVE_INTERVAL" Default="60" Mode="" Description="Seconds between on-receive calls (rd-usb --on-receive-interval)." Type="Variable" Display="advanced" Required="false" Mask="false">60</Config>
+  <Config Name="rd-usb version" Target="RD_USB_VERSION" Default="1.24.2" Mode="" Description="Version published in the mDNS TXT record; rd-usb reports none itself. Keep it in step with the image digest." Type="Variable" Display="advanced" Required="false" Mask="false">1.24.2</Config>
+  <Config Name="TZ" Target="TZ" Default="Europe/Berlin" Mode="" Description="Time zone for timestamps in the UI and logs." Type="Variable" Display="advanced" Required="false" Mask="false">Europe/Berlin</Config>
+  <TailscaleEnabled>false</TailscaleEnabled>
+</Container>

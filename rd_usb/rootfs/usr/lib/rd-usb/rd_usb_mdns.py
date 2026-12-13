@@ -39,6 +39,8 @@ SERVICE_TYPE = "_rd-usb._tcp.local."
 # Container bridges, VPN tunnels and the Home Assistant internal network are unreachable for
 # other machines on the LAN, so their addresses would only make clients try dead routes.
 SKIPPED_INTERFACE_PREFIXES = ("docker", "br-", "veth", "hassio", "virbr", "tailscale", "tun", "wg", "zt")
+# How often the advertised addresses are compared with the host's current ones.
+ADDRESS_CHECK_SECONDS = 60.0
 
 logger = logging.getLogger("rd_usb_mdns")
 
@@ -158,50 +160,67 @@ def register(advertisement: Advertisement) -> tuple[Zeroconf, ServiceInfo]:
     return zeroconf, info
 
 
-def main(argv: list[str]) -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(name)s - %(message)s")
-    args = parse_args(argv)
-    stop = threading.Event()
-    for signum in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(signum, lambda *_: stop.set())
+def foreign_addresses(explicit: list[str], adapters: list[tuple[str, str]]) -> list[str]:
+    """Return the explicitly requested addresses that no interface of this host has."""
+    local = {address for _, address in adapters}
+    return [address for address in explicit if address not in local]
 
+
+def advertise_until_stopped(args: argparse.Namespace, stop: threading.Event) -> None:
+    """Register, then re-register whenever the resolved addresses change (DHCP, link changes)."""
     # At boot the network may not be up yet, and nothing in a container signals when it is, so
     # this retries with a growing delay instead of giving up.
     delays = retry_delays()
     while not stop.is_set():
         addresses = resolve_addresses(args.address)
-        if addresses:
-            advertisement = Advertisement(
-                name=args.name,
-                port=args.port,
-                path=normalize_path(args.path),
-                ingress=args.ingress,
-                version=args.version,
-                addresses=addresses,
-            )
-            try:
-                zeroconf, info = register(advertisement)
-                break
-            except (OSError, ZeroconfError) as err:
-                logger.warning("Could not advertise yet (%s).", err)
-        else:
+        if not addresses:
             logger.warning("No LAN address to advertise yet.")
-        stop.wait(next(delays))
-    else:
-        return 0
-
-    try:
+            stop.wait(next(delays))
+            continue
+        advertisement = Advertisement(
+            name=args.name,
+            port=args.port,
+            path=normalize_path(args.path),
+            ingress=args.ingress,
+            version=args.version,
+            addresses=addresses,
+        )
+        try:
+            zeroconf, info = register(advertisement)
+        except (OSError, ZeroconfError) as err:
+            logger.warning("Could not advertise yet (%s).", err)
+            stop.wait(next(delays))
+            continue
+        delays = retry_delays()
         logger.info(
             "Advertising %r on %s port %d with %s.",
             info.name,
-            ", ".join(advertisement.addresses),
-            advertisement.port,
+            ", ".join(addresses),
+            args.port,
             advertisement.properties(),
         )
-        stop.wait()
-    finally:
-        zeroconf.unregister_service(info)
-        zeroconf.close()
+        try:
+            while not stop.wait(ADDRESS_CHECK_SECONDS) and resolve_addresses(args.address) == addresses:
+                pass
+        finally:
+            zeroconf.unregister_service(info)
+            zeroconf.close()
+        if not stop.is_set():
+            logger.info("The host's address changed; advertising again.")
+
+
+def main(argv: list[str]) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(name)s - %(message)s")
+    args = parse_args(argv)
+    # An explicit address that is not on this host can never work; retrying would hide that.
+    foreign = foreign_addresses(args.address, host_adapters())
+    if foreign:
+        logger.error("Not an address of this host: %s. Pass one of the host's own addresses.", ", ".join(foreign))
+        return 2
+    stop = threading.Event()
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, lambda *_: stop.set())
+    advertise_until_stopped(args, stop)
     logger.info("Advertisement withdrawn.")
     return 0
 

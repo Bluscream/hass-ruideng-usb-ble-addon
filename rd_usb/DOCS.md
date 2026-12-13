@@ -74,7 +74,8 @@ two ways:
 
 - **Home Assistant discovery**, always: once rd-usb answers, the add-on sends the Supervisor
   `{"host": "<add-on hostname>", "port": 45010, "path": "/api/hassio_ingress/<token>"}`. Home
-  Assistant then offers to set up the integration. That endpoint only accepts connections from
+  Assistant then offers to set up the integration. The add-on repeats it every 10 minutes, so it
+  comes back after a Supervisor or Core restart. That endpoint only accepts connections from
   Home Assistant itself.
 - **mDNS** (`mdns_advertise`), when `direct_port` is set: service `_rd-usb._tcp.local.` on
   `direct_port`, with TXT records `version` (rd-usb version), `path` (the Ingress path rd-usb
@@ -102,8 +103,9 @@ Put a script in the add-on's configuration folder (`/addon_configs/<slug>_rd_usb
 host, `/config` inside the add-on) and make it executable. The path of a JSON file with all
 readings since the last call reaches it in one of two ways:
 
-- `on_receive_command` is just an executable path, such as `/config/on-receive.sh`: the file
-  path is its only argument.
+- `on_receive_command` is just a file path, such as `/config/on-receive.sh`: the file path is
+  its only argument. An executable file runs directly; a readable file without the executable
+  bit (common on SMB shares) runs with bash.
 - Anything else runs as a bash command line, with the file path in `"$1"` and in
   `$RD_USB_PAYLOAD`, for example `python3 /config/forward.py "$1"`. Nothing is appended to
   the command, so reference the path yourself.

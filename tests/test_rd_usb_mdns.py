@@ -11,7 +11,9 @@ import pytest
 from rd_usb_mdns import (
     SERVICE_TYPE,
     Advertisement,
+    foreign_addresses,
     lan_addresses,
+    main,
     normalize_path,
     parse_args,
     primary_address,
@@ -80,6 +82,17 @@ def test_retry_delays_double_up_to_the_cap() -> None:
     # Regression: the advertiser used to exit (and take the add-on down) when it found no address
     # at boot; it now keeps retrying with these waits.
     assert list(islice(retry_delays(2.0, 60.0), 7)) == [2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0]
+
+
+def test_foreign_addresses_are_reported() -> None:
+    adapters = [("eth0", "192.168.2.11"), ("lo", "127.0.0.1")]
+    assert foreign_addresses(["192.168.2.11", "10.9.9.9"], adapters) == ["10.9.9.9"]
+    assert foreign_addresses([], adapters) == []
+
+
+def test_non_local_explicit_address_fails_instead_of_retrying() -> None:
+    # Regression (audit nit): this used to retry forever with a growing delay.
+    assert main(["--port", "5010", "--version", "1", "--address", "192.0.2.77"]) == 2  # TEST-NET-1
 
 
 def test_explicit_addresses_win() -> None:

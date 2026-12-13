@@ -13,9 +13,14 @@ fi
 if [[ -n "${RD_USB_CUSTOM_COMMAND:-}" ]]; then
     # The user's command never sees the broker credentials.
     user_env=(env -u RD_USB_MQTT_USERNAME -u RD_USB_MQTT_PASSWORD "RD_USB_PAYLOAD=${payload}")
-    if [[ "${RD_USB_CUSTOM_COMMAND}" =~ ^[^[:space:]]+$ && -x "${RD_USB_CUSTOM_COMMAND}" ]]; then
+    single_word=false
+    [[ "${RD_USB_CUSTOM_COMMAND}" =~ ^[^[:space:]]+$ ]] && single_word=true
+    if [[ "${single_word}" == true && -x "${RD_USB_CUSTOM_COMMAND}" && ! -d "${RD_USB_CUSTOM_COMMAND}" ]]; then
         # A bare executable path gets the payload path as its only argument.
         "${user_env[@]}" "${RD_USB_CUSTOM_COMMAND}" "${payload}" || status=$?
+    elif [[ "${single_word}" == true && -f "${RD_USB_CUSTOM_COMMAND}" && -r "${RD_USB_CUSTOM_COMMAND}" ]]; then
+        # A readable script without the exec bit (common on /config shares) runs with bash.
+        "${user_env[@]}" bash "${RD_USB_CUSTOM_COMMAND}" "${payload}" || status=$?
     else
         # Anything else is a bash command line with the payload path as "$1" and in
         # RD_USB_PAYLOAD. Nothing is appended to the user's text, so a trailing comment in it

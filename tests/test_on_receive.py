@@ -46,6 +46,15 @@ def test_bare_executable_gets_payload_as_its_argument(tmp_path: Path) -> None:
     assert out == str(payload)
 
 
+def test_non_executable_script_runs_with_bash(tmp_path: Path) -> None:
+    # Regression (audit R2): a script without the exec bit used to be run as a command line.
+    script = tmp_path / "hook.sh"
+    script.write_text('printf "%s" "$1" > "$OUT"\n', encoding="utf-8")
+    script.chmod(0o644)
+    payload, out = run_hook(tmp_path, str(script))
+    assert out == str(payload)
+
+
 def test_user_command_never_sees_broker_credentials(tmp_path: Path) -> None:
     _, out = run_hook(
         tmp_path, 'printf "%s|%s" "${RD_USB_MQTT_USERNAME-unset}" "${RD_USB_MQTT_PASSWORD-unset}" > "$OUT"'
