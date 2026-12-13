@@ -1,3 +1,0 @@
-#!/usr/bin/env bash
-set -euo pipefail
-exec python /usr/lib/rd-usb/rd_usb_mqtt.py "$@"

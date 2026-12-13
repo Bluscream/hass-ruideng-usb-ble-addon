@@ -211,11 +211,47 @@ def discovery_topic(object_id: str, settings: Settings) -> str:
     return f"{settings.discovery_prefix}/device/rd_usb_{object_id}/config"
 
 
-def legacy_cleanup(meter: Meter, settings: Settings) -> list[Message]:
-    """Clear the retained 0.1.x discovery when the identifier changed, removing that device."""
-    if meter.legacy_object_id == meter.object_id:
-        return []
-    return [Message(discovery_topic(meter.legacy_object_id, settings), "", retain=True)]
+def stale_discovery(meter: Meter, settings: Settings, topics: Topics) -> list[Message]:
+    """Clear retained discovery that no longer matches the meter, removing those devices.
+
+    That is the previous meter's (rd-usb was set to another meter or model) and, once, the 0.1.x
+    identifier named after the port.
+    """
+    current = discovery_topic(meter.object_id, settings)
+    stale = set()
+    if topics.discovery and topics.discovery != current:
+        stale.add(topics.discovery)
+    legacy = discovery_topic(meter.legacy_object_id, settings)
+    if legacy != current and legacy not in topics.cleared:
+        stale.add(legacy)
+    return [Message(topic, "", retain=True) for topic in sorted(stale)]
+
+
+@dataclass
+class Topics:
+    """Discovery topics this add-on sent before, kept in the data dir across runs."""
+
+    discovery: str | None = None
+    cleared: tuple[str, ...] = ()
+
+    @classmethod
+    def load(cls, path: Path) -> Topics:
+        """Read the file; missing or broken means nothing was sent before."""
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return cls()
+        if not isinstance(data, dict):
+            return cls()
+        cleared = data.get("cleared")
+        return cls(
+            discovery=data.get("discovery") if isinstance(data.get("discovery"), str) else None,
+            cleared=tuple(str(t) for t in cleared) if isinstance(cleared, list) else (),
+        )
+
+    def save(self, path: Path) -> None:
+        """Write the file."""
+        path.write_text(json.dumps({"discovery": self.discovery, "cleared": list(self.cleared)}), encoding="utf-8")
 
 
 def build_state(measurement: dict[str, object], meter: Meter, settings: Settings) -> Message:
@@ -234,6 +270,15 @@ def discovery_is_current(message: Message, state_file: Path) -> bool:
 
 
 def settings_from_env(env: dict[str, str]) -> Settings:
+    """Read the settings; broker details come from the RD_USB_MQTT_SETTINGS file when it is set.
+
+    The add-on keeps the broker credentials out of every process environment (rd-usb, helpers,
+    the user's on-receive command) and writes them to that root-only file instead.
+    """
+    settings_file = env.get("RD_USB_MQTT_SETTINGS")
+    if settings_file:
+        stored = json.loads(Path(settings_file).read_text(encoding="utf-8"))
+        env = {**env, **{f"RD_USB_MQTT_{key.upper()}": str(value) for key, value in stored.items()}}
     interval = int(env.get("RD_USB_ON_RECEIVE_INTERVAL", "10"))
     return Settings(
         host=env["RD_USB_MQTT_HOST"],
@@ -265,31 +310,42 @@ def publish(messages: list[Message], settings: Settings) -> None:
     )
 
 
+def run(payload: Path, env: dict[str, str]) -> None:
+    """Publish the newest measurement in payload (and discovery when it changed)."""
+    measurements = json.loads(payload.read_text(encoding="utf-8"))
+    if not isinstance(measurements, list) or not measurements:
+        logger.warning("The payload holds no measurements; nothing was published.")
+        return
+    settings = settings_from_env(env)
+    data_dir = Path(env.get("RD_USB_DATA_DIR", "/data/rd-usb"))
+    meter = read_meter(data_dir / "config.json", parse_port_macs(env.get("RD_USB_PORT_MACS", "")))
+    state_file = Path(env.get("RD_USB_MQTT_DISCOVERY_STATE", str(DEFAULT_DISCOVERY_STATE)))
+    topics_file = data_dir / "mqtt-topics.json"
+    discovery = build_discovery(meter, settings)
+    state = build_state(measurements[-1], meter, settings)
+    if discovery_is_current(discovery, state_file):
+        publish([state], settings)
+    else:
+        topics = Topics.load(topics_file)
+        stale = stale_discovery(meter, settings, topics)
+        publish([*stale, discovery, state], settings)
+        state_file.write_text(digest(discovery), encoding="utf-8")
+        cleared = tuple(sorted({*topics.cleared, *(m.topic for m in stale)}))
+        Topics(discovery.topic, cleared).save(topics_file)
+    logger.info("Published a measurement for %s to %s.", meter.model, state.topic)
+
+
 def main(argv: list[str]) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(name)s - %(message)s")
     if len(argv) != 2:  # noqa: PLR2004 # program name plus exactly one payload path
-        logger.error("Usage: rd-usb-mqtt PAYLOAD_FILE")
+        logger.error("Usage: rd_usb_mqtt.py PAYLOAD_FILE")
         return 2
-
-    measurements = json.loads(Path(argv[1]).read_text(encoding="utf-8"))
-    if not isinstance(measurements, list) or not measurements:
-        logger.warning("The payload holds no measurements; nothing was published.")
-        return 0
-
-    settings = settings_from_env(dict(os.environ))
-    meter = read_meter(
-        Path(os.environ.get("RD_USB_DATA_DIR", "/data/rd-usb")) / "config.json",
-        parse_port_macs(os.environ.get("RD_USB_PORT_MACS", "")),
-    )
-    state_file = Path(os.environ.get("RD_USB_MQTT_DISCOVERY_STATE", str(DEFAULT_DISCOVERY_STATE)))
-    discovery = build_discovery(meter, settings)
-    state = build_state(measurements[-1], meter, settings)
-    send_discovery = not discovery_is_current(discovery, state_file)
-    messages = [*legacy_cleanup(meter, settings), discovery, state] if send_discovery else [state]
-    publish(messages, settings)
-    if send_discovery:
-        state_file.write_text(digest(discovery), encoding="utf-8")
-    logger.info("Published a measurement for %s to %s.", meter.model, state.topic)
+    try:
+        run(Path(argv[1]), dict(os.environ))
+    except (OSError, ValueError, KeyError) as error:
+        # paho raises OSError subclasses for connection, DNS and TLS failures.
+        logger.error("Could not publish to MQTT: %s", error)  # noqa: TRY400 # one line, no traceback
+        return 1
     return 0
 
 

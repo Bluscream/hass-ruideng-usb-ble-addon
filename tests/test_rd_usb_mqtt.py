@@ -7,20 +7,24 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+import rd_usb_mqtt
 from rd_usb_mqtt import (
     DISCOVERY_ROOT_KEYS,
     FIELDS,
     Message,
     Meter,
     Settings,
+    Topics,
     build_discovery,
     build_state,
     digest,
     discovery_is_current,
-    legacy_cleanup,
+    main,
     parse_port_macs,
     read_meter,
+    run,
     settings_from_env,
+    stale_discovery,
 )
 
 if TYPE_CHECKING:
@@ -97,9 +101,53 @@ def test_live_ha_regression_bridged_port_is_named_after_model_and_mac(tmp_path: 
     assert body["components"]["voltage"]["default_entity_id"] == "sensor.rd_usb_um34c_0016a6001ce3_voltage"
     assert body["components"]["voltage"]["unique_id"] == "rd_usb_um34c_0016a6001ce3_voltage"
     # The 0.1.x device (named after the port) is removed by clearing its retained discovery.
-    assert legacy_cleanup(meter, SETTINGS) == [
-        Message("homeassistant/device/rd_usb_um34c_serial_run_rd_usb_rfcomm0/config", "", retain=True)
-    ]
+    legacy = "homeassistant/device/rd_usb_um34c_serial_run_rd_usb_rfcomm0/config"
+    assert stale_discovery(meter, SETTINGS, Topics()) == [Message(legacy, "", retain=True)]
+    # Once cleared, never again.
+    assert stale_discovery(meter, SETTINGS, Topics(cleared=(legacy,))) == []
+
+
+def test_previous_meter_discovery_is_cleared_on_a_meter_change() -> None:
+    old = "homeassistant/device/rd_usb_um25c_112233445566/config"
+    legacy = "homeassistant/device/rd_usb_um34c_00_15_a3_00_2d_bf/config"
+    stale = stale_discovery(UM34C, SETTINGS, Topics(discovery=old, cleared=(legacy,)))
+    assert stale == [Message(old, "", retain=True)]
+
+
+def test_run_publishes_and_remembers_topics(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[list[Message]] = []
+    monkeypatch.setattr(rd_usb_mqtt, "publish", lambda messages, _settings: sent.append(messages))
+    (tmp_path / "config.json").write_text(json.dumps({"version": "UM34C", "rfcomm_address": UM34C.mac}), "utf-8")
+    settings_file = tmp_path / "mqtt.json"
+    settings_file.write_text(json.dumps({"host": "core-mosquitto", "port": "1883", "password": "pw"}), "utf-8")
+    payload = tmp_path / "payload.json"
+    payload.write_text(json.dumps([UM_MEASUREMENT]), "utf-8")
+    env = {
+        "RD_USB_DATA_DIR": str(tmp_path),
+        "RD_USB_MQTT_SETTINGS": str(settings_file),
+        "RD_USB_MQTT_DISCOVERY_STATE": str(tmp_path / "digest"),
+    }
+    run(payload, env)
+    run(payload, env)
+    assert [len(batch) for batch in sent] == [3, 1]  # legacy clear + discovery + state, then state
+    topics = Topics.load(tmp_path / "mqtt-topics.json")
+    assert topics.discovery == "homeassistant/device/rd_usb_um34c_0015a3002dbf/config"
+    assert topics.cleared == ("homeassistant/device/rd_usb_um34c_00_15_a3_00_2d_bf/config",)
+
+
+def test_main_reports_a_broker_failure_without_a_traceback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(_messages: list[Message], _settings: Settings) -> None:
+        raise ConnectionRefusedError(111, "Connection refused")
+
+    monkeypatch.setattr(rd_usb_mqtt, "publish", refuse)
+    (tmp_path / "config.json").write_text("{}", "utf-8")
+    payload = tmp_path / "payload.json"
+    payload.write_text(json.dumps([UM_MEASUREMENT]), "utf-8")
+    monkeypatch.setenv("RD_USB_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("RD_USB_MQTT_HOST", "h")
+    monkeypatch.setenv("RD_USB_MQTT_PORT", "1883")
+    monkeypatch.setenv("RD_USB_MQTT_DISCOVERY_STATE", str(tmp_path / "digest"))
+    assert main(["rd_usb_mqtt.py", str(payload)]) == 1
 
 
 def test_parse_port_macs_ignores_junk() -> None:

@@ -1,31 +1,43 @@
 #!/usr/bin/env bash
-# rd-usb --on-receive hook. rd-usb runs it with the path of a JSON file holding the measurements
-# buffered since the last call, and never deletes that file itself.
+# rd-usb --on-receive hook. rd-usb runs it (without waiting) with the path of a JSON file holding
+# the measurements buffered since the last call, and never deletes that file itself.
+#
+# Calls never overlap: while one still runs, the next payload is dropped (the newest reading
+# follows one interval later). Each step has a time limit, so a hung broker or user command cannot
+# pile up processes.
 set -uo pipefail
 
 payload="${1:?usage: rd-usb-on-receive PAYLOAD_FILE}"
+readonly LOCK_FILE="${RD_USB_HOOK_LOCK:-/tmp/rd-usb-on-receive.lock}"
+readonly MQTT_TIMEOUT=30
+readonly COMMAND_TIMEOUT="${RD_USB_COMMAND_TIMEOUT:-60}"
 status=0
 
+exec 9>"${LOCK_FILE}"
+if ! flock -n 9; then
+    rm -f -- "${payload}"
+    exit 0
+fi
+
 if [[ "${RD_USB_MQTT_ENABLED:-false}" == true ]]; then
-    /usr/bin/rd-usb-mqtt "${payload}" || status=$?
+    timeout --kill-after=5 "${MQTT_TIMEOUT}" python /usr/lib/rd-usb/rd_usb_mqtt.py "${payload}" || status=$?
 fi
 
 if [[ -n "${RD_USB_CUSTOM_COMMAND:-}" ]]; then
-    # The user's command never sees the broker credentials.
-    user_env=(env -u RD_USB_MQTT_USERNAME -u RD_USB_MQTT_PASSWORD "RD_USB_PAYLOAD=${payload}")
+    run=(timeout --kill-after=5 "${COMMAND_TIMEOUT}" env "RD_USB_PAYLOAD=${payload}")
     single_word=false
     [[ "${RD_USB_CUSTOM_COMMAND}" =~ ^[^[:space:]]+$ ]] && single_word=true
     if [[ "${single_word}" == true && -x "${RD_USB_CUSTOM_COMMAND}" && ! -d "${RD_USB_CUSTOM_COMMAND}" ]]; then
         # A bare executable path gets the payload path as its only argument.
-        "${user_env[@]}" "${RD_USB_CUSTOM_COMMAND}" "${payload}" || status=$?
+        "${run[@]}" "${RD_USB_CUSTOM_COMMAND}" "${payload}" 9>&- || status=$?
     elif [[ "${single_word}" == true && -f "${RD_USB_CUSTOM_COMMAND}" && -r "${RD_USB_CUSTOM_COMMAND}" ]]; then
         # A readable script without the exec bit (common on /config shares) runs with bash.
-        "${user_env[@]}" bash "${RD_USB_CUSTOM_COMMAND}" "${payload}" || status=$?
+        "${run[@]}" bash "${RD_USB_CUSTOM_COMMAND}" "${payload}" 9>&- || status=$?
     else
         # Anything else is a bash command line with the payload path as "$1" and in
         # RD_USB_PAYLOAD. Nothing is appended to the user's text, so a trailing comment in it
         # cannot swallow the argument.
-        "${user_env[@]}" bash -c "${RD_USB_CUSTOM_COMMAND}" rd-usb-on-receive "${payload}" || status=$?
+        "${run[@]}" bash -c "${RD_USB_CUSTOM_COMMAND}" rd-usb-on-receive "${payload}" 9>&- || status=$?
     fi
 fi
 
